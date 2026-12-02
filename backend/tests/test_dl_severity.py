@@ -1,0 +1,213 @@
+"""Tests for Task 2: two-stage dl-severity pipeline, CBAM-ResNet50, and Grad-CAM."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+HAS_TF = importlib.util.find_spec("tensorflow") is not None
+
+
+def _make_jpeg_bytes(arr: np.ndarray) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(arr.astype(np.uint8), mode="RGB").save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
+def _make_synthetic_street_jpeg(flooded: bool = True) -> bytes:
+    """Create a synthetic outdoor street image with sky, horizon, and road/water texture."""
+    rng = np.random.default_rng(7 if flooded else 19)
+    img = Image.new("RGB", (256, 256), (165, 195, 225))
+    draw = ImageDraw.Draw(img)
+    # Buildings / trees band
+    draw.rectangle([0, 75, 256, 135], fill=(95, 115, 85))
+    # Road surface (muddy/reflective when flooded, dry asphalt otherwise)
+    road_color = (128, 102, 74) if flooded else (78, 80, 84)
+    draw.rectangle([0, 135, 256, 256], fill=road_color)
+    if flooded:
+        # Reflective water puddles in lower half
+        draw.ellipse([30, 155, 220, 235], fill=(155, 135, 105))
+        draw.rectangle([70, 185, 185, 215], fill=(185, 175, 155))
+    arr = np.asarray(img, dtype=np.int16)
+    noise = rng.integers(-12, 13, size=arr.shape, dtype=np.int16)
+    arr = np.clip(arr + noise, 0, 255).astype(np.uint8)
+    return _make_jpeg_bytes(arr)
+
+
+class TestDlSeverityPipeline(unittest.TestCase):
+    """Unit tests for Stage-1 relevance gate, Stage-2 CBAM-ResNet50, Grad-CAM, and fallback."""
+
+    def test_rejects_corrupt_non_image_and_solid_color_bytes(self) -> None:
+        from backend.app.ml.relevance_filter import validate_upload
+
+        ok_empty, reason_empty = validate_upload(b"")
+        self.assertFalse(ok_empty)
+        self.assertTrue(len(reason_empty) > 0)
+
+        ok_text, reason_text = validate_upload(b"not-an-image-at-all")
+        self.assertFalse(ok_text)
+        self.assertTrue(len(reason_text) > 0)
+
+        solid_bytes = _make_jpeg_bytes(np.full((128, 128, 3), 120, dtype=np.uint8))
+        ok_solid, reason_solid = validate_upload(solid_bytes)
+        self.assertFalse(ok_solid)
+        self.assertIn("solid", reason_solid.lower())
+
+        tiny_bytes = _make_jpeg_bytes(
+            np.random.default_rng(1).integers(0, 255, size=(32, 32, 3), dtype=np.uint8)
+        )
+        ok_tiny, reason_tiny = validate_upload(tiny_bytes)
+        self.assertFalse(ok_tiny)
+        self.assertTrue(len(reason_tiny) > 0)
+
+    @unittest.skipUnless(HAS_TF, "tensorflow not installed")
+    def test_cbam_resnet50_model_shapes_and_focal_loss(self) -> None:
+        import tensorflow as tf
+
+        from backend.app.ml.cbam_resnet50 import build_cbam_resnet50, weighted_focal_loss
+
+        model = build_cbam_resnet50(num_classes=4, input_shape=(224, 224, 3), weights=None)
+        dummy_x = tf.random.uniform((1, 224, 224, 3), minval=0.0, maxval=1.0, dtype=tf.float32)
+        preds = model(dummy_x, training=False)
+
+        self.assertEqual(tuple(preds.shape), (1, 4))
+        self.assertAlmostEqual(float(tf.reduce_sum(preds[0]).numpy()), 1.0, places=4)
+
+        loss_fn = weighted_focal_loss([0.15, 0.25, 0.30, 0.30], gamma=2.0)
+        y_true = tf.constant([[0.0, 0.0, 1.0, 0.0]], dtype=tf.float32)
+        loss_val = float(loss_fn(y_true, preds).numpy())
+        self.assertTrue(np.isfinite(loss_val))
+        self.assertGreaterEqual(loss_val, 0.0)
+
+    def test_pipeline_fallback_generates_gradcam_file(self) -> None:
+        from backend.app.ml.pipeline import SeverityResult, classify_street_image
+
+        street_bytes = _make_synthetic_street_jpeg(flooded=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            empty_weights = tmp_path / "empty_weights"
+            empty_weights.mkdir()
+            gradcam_out = tmp_path / "gradcam" / "incident_1.jpg"
+
+            result = classify_street_image(
+                street_bytes,
+                gradcam_out_path=gradcam_out,
+                weights_dir=empty_weights,
+            )
+
+            self.assertIsInstance(result, SeverityResult)
+            self.assertTrue(result.is_valid)
+            self.assertIsNone(result.rejection_reason)
+            self.assertIn(result.severity_class, {"L0", "L1", "L2", "L3"})
+            self.assertGreaterEqual(result.visual_score, 0.0)
+            self.assertLessEqual(result.visual_score, 1.0)
+            self.assertEqual(set(result.class_probs.keys()), {"L0", "L1", "L2", "L3"})
+            self.assertAlmostEqual(sum(result.class_probs.values()), 1.0, places=2)
+            self.assertEqual(result.model_mode, "heuristic_fallback")
+            self.assertTrue(gradcam_out.exists())
+            self.assertEqual(Path(result.gradcam_path), gradcam_out)
+
+            with Image.open(gradcam_out) as overlay_img:
+                self.assertEqual(overlay_img.size, (256, 256))
+
+    def test_pipeline_rejected_upload_writes_no_gradcam(self) -> None:
+        from backend.app.ml.pipeline import classify_street_image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gradcam_out = Path(tmp) / "gradcam" / "should_not_exist.jpg"
+            result = classify_street_image(b"not-an-image", gradcam_out_path=gradcam_out)
+
+            self.assertFalse(result.is_valid)
+            self.assertIsNotNone(result.rejection_reason)
+            self.assertEqual(result.gradcam_path, "")
+            self.assertFalse(gradcam_out.exists())
+
+    def test_gradcam_save_overlay_and_onnx_session_contract(self) -> None:
+        from backend.app.ml.gradcam import save_gradcam_overlay
+        from backend.app.ml.pipeline import classify_street_image
+
+        rgb = np.full((120, 160, 3), 100, dtype=np.uint8)
+        heatmap = np.linspace(0.0, 1.0, 7 * 7, dtype=np.float32).reshape(7, 7)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            out_path = tmp_path / "overlay.png"
+            saved = save_gradcam_overlay(rgb, heatmap, out_path)
+            self.assertEqual(saved, out_path)
+            self.assertTrue(out_path.exists())
+
+            # Mock ONNX runtime inference when stage1 + stage2 .onnx files exist
+            weights_dir = tmp_path / "weights"
+            weights_dir.mkdir()
+            (weights_dir / "stage1_relevance.onnx").write_bytes(b"stub")
+            (weights_dir / "stage2_cbam_resnet50.onnx").write_bytes(b"stub")
+
+            s1_session = MagicMock()
+            s1_session.get_inputs.return_value = [MagicMock(name="input")]
+            s1_session.get_inputs.return_value[0].name = "input"
+            s1_session.run.return_value = [np.array([[0.92]], dtype=np.float32)]
+
+            s2_session = MagicMock()
+            s2_session.get_inputs.return_value = [MagicMock(name="input")]
+            s2_session.get_inputs.return_value[0].name = "input"
+            s2_session.run.return_value = [np.array([[0.05, 0.15, 0.60, 0.20]], dtype=np.float32)]
+
+            street_bytes = _make_synthetic_street_jpeg(flooded=True)
+            gradcam_out = tmp_path / "onnx_gradcam.jpg"
+
+            with patch("onnxruntime.InferenceSession", side_effect=[s1_session, s2_session]):
+                result = classify_street_image(
+                    street_bytes,
+                    gradcam_out_path=gradcam_out,
+                    weights_dir=weights_dir,
+                )
+
+            self.assertTrue(result.is_valid)
+            self.assertEqual(result.model_mode, "cbam_onnx")
+            self.assertEqual(result.severity_class, "L2")
+            # S_vis = 0.0*0.05 + 0.33*0.15 + 0.67*0.60 + 1.0*0.20 = 0.6515
+            self.assertAlmostEqual(result.visual_score, 0.6515, places=3)
+            self.assertTrue(gradcam_out.exists())
+
+            # Stage-1 ONNX rejection stops before Stage-2 and writes no Grad-CAM
+            s1_reject = MagicMock()
+            s1_reject.get_inputs.return_value = [MagicMock(name="input")]
+            s1_reject.get_inputs.return_value[0].name = "input"
+            s1_reject.run.return_value = [np.array([[0.12]], dtype=np.float32)]
+            reject_out = tmp_path / "rejected_gradcam.jpg"
+            with patch("onnxruntime.InferenceSession", return_value=s1_reject):
+                rejected = classify_street_image(
+                    street_bytes,
+                    gradcam_out_path=reject_out,
+                    weights_dir=weights_dir,
+                )
+            self.assertFalse(rejected.is_valid)
+            self.assertFalse(reject_out.exists())
+
+    def test_train_script_imports_and_scans_taxonomy_without_tf(self) -> None:
+        from backend.scripts.train_cbam_resnet50 import collect_samples
+
+        street_bytes = _make_synthetic_street_jpeg(flooded=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Invalid" / "NonStreet").mkdir(parents=True)
+            (root / "L0_Dry").mkdir()
+            (root / "L3_Severe").mkdir()
+            (root / "Invalid" / "NonStreet" / "selfie.jpg").write_bytes(street_bytes)
+            (root / "L0_Dry" / "dry.jpg").write_bytes(street_bytes)
+            (root / "L3_Severe" / "deep.jpg").write_bytes(street_bytes)
+
+            stage1, stage2 = collect_samples(root)
+            self.assertEqual(len(stage1), 3)
+            self.assertEqual(len(stage2), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
