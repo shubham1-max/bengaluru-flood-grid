@@ -5,18 +5,23 @@ Build an integrated crowdsourced urban waterlogging monitoring and GIS risk-mapp
 
 ## Tech Stack
 - **Frontend:** React 18+ (Vite), Leaflet.js (`leaflet` / `react-leaflet`), CSS Modules or Tailwind CSS
-- **Backend & ML API:** Python 3.11 (`py -3.11`), FastAPI, Uvicorn, Pydantic v2
-- **Deep Learning:** TensorFlow 2.x (Keras) — Stage-1 binary relevance filter + Stage-2 CBAM-ResNet50 with Weighted Focal Loss + Grad-CAM (`opencv-python-headless`, `numpy`, `pillow`)
-- **GIS & Spatial Storage:** SQLite + SpatiaLite (`mod_spatialite` / `shapely` fallback if system extension absent) with R-Tree indexing; QGIS / Python (`rasterio`, `whitebox` or `richdem`/`numpy`, `osmnx` or `geopandas`) for offline DEM/OSM preparation
+- **Backend & GIS API:** Python (`C:\Python314\python.exe` or standard `python.org` 3.11/3.12), FastAPI, Uvicorn, Pydantic v2
+- **Deep Learning & Training Split:**
+  - **Week 1 Local Inference & Contracts:** Pillow, NumPy, OpenCV-headless (`tensorflow` optional locally; `heuristic_fallback` + Grad-CAM overlay generation when `.keras` weights or TF wheels are absent on local Python 3.14).
+  - **Week 2 Model Training (Google Colab):** TensorFlow 2.x (Keras) — Stage-1 binary relevance filter + Stage-2 CBAM-ResNet50 with Weighted Focal Loss + Grad-CAM trained on Colab T4 GPU (16 GB VRAM), exporting `.keras` / ONNX weights back into `models/weights/`. (Local Windows has RTX 3050 4 GB VRAM and TF 2.11+ dropped native Windows CUDA GPU outside WSL2.)
+- **GIS & Spatial Storage:** SQLite + SpatiaLite (`mod_spatialite` / `shapely` fallback if system extension absent) with R-Tree indexing; QGIS / Python (`numpy`, `shapely`, optional `rasterio`) for offline DEM/OSM preparation
 - **External Weather Data:** Open-Meteo REST API (current precipitation mm/hr + 3-hour moving rainfall accumulation)
 - **Testing:** `pytest` + `httpx` (backend/ML/AHP), `vitest` + `@testing-library/react` (frontend)
 
 ## Commands
 ```powershell
-# Backend virtual environment & dependencies (Python 3.11)
-py -3.11 -m venv .venv
+# Backend virtual environment & dependencies (use C:\Python314\python.exe; avoid WindowsApps Store alias)
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r backend\requirements.txt
+
+# Optional (only on Python 3.11/3.12 outside WindowsApps when running local TF weights):
+# pip install -r backend\requirements-ml.txt
 
 # Run backend tests
 .\.venv\Scripts\python.exe -m pytest backend\tests -v

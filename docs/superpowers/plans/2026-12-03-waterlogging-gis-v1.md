@@ -6,17 +6,33 @@
 
 **Architecture:** A single Python 3.11 FastAPI service (`backend/app`) handles citizen photo ingestion, two-stage TensorFlow CBAM-ResNet50 severity inference with Grad-CAM explainability, Open-Meteo rainfall fetching, Saaty AHP risk scoring, and SpatiaLite/SQLite spatial persistence. An offline GIS preprocessing module computes Slope and TWI from DEM data snapped within 25m to OSM road LineStrings, and a React + Vite + Leaflet.js frontend visualizes incidents, road risk choropleths, 500m commuter proximity alerts, and BBMP dispatch hotspots.
 
-**Tech Stack:** Python 3.11, FastAPI, Uvicorn, Pydantic v2, TensorFlow 2.x, OpenCV-headless, Pillow, NumPy, SQLite/SpatiaLite + R-Tree, Shapely, pytest, httpx, React 18+, Vite, Leaflet.js, Vitest.
+**Tech Stack:** Python 3.14 (`C:\Python314\python.exe`) or `python.org` 3.11/3.12, FastAPI, Uvicorn, Pydantic v2, OpenCV-headless, Pillow, NumPy, SQLite/SpatiaLite + R-Tree, Shapely, pytest, httpx, React 18+, Vite, Leaflet.js, Vitest. Optional/Colab ML: TensorFlow 2.x (Keras).
 
 **Spec:** [spec/SPEC-v1.md](../../../spec/SPEC-v1.md) (see also [spec/capability-map.md](../../../spec/capability-map.md))
 
 ## Global Constraints
-- Runtime floor: Python `3.11` (`py -3.11`) for backend/ML and Node `24+` for frontend.
+- Local runtime: `C:\Python314\python.exe` (`python -m venv .venv`) and Node `24+`; avoid the Microsoft Store `WindowsApps` Python 3.11 alias (`Access is denied` under sandboxed runners).
 - Spatial DB tables required: `users`, `incidents`, `road_segments`, `terrain_metrics`, `weather_logs` with spatial R-Tree indexing on `road_segments`.
 - Severity classes: `L0` (Dry), `L1` (Low `<15cm`), `L2` (Moderate `15-30cm`), `L3` (Severe `>30cm`) + continuous visual score $S_{\text{vis}} \in [0.0, 1.0]$.
 - AHP Risk Equation: $R = 0.40 \cdot S_{\text{vis}} + 0.25 \cdot P_{\text{rain}} + 0.15 \cdot \text{TWI}_{\text{norm}} + 0.10 \cdot (1 - \text{Slope}_{\text{norm}}) + 0.10 \cdot H_{\text{hist}}$, clamped to $[0.0, 1.0]$; risk tiers `Low` (`< 0.35`), `Moderate` (`0.35 <= R < 0.65`), `Severe / High` (`>= 0.65`).
 - Boundaries: Never commit `.h5`/`.keras`/`.pt` weights, raw datasets, or secrets; validate uploaded image bytes and GPS bounds (`lat` in `[-90, 90]`, `lon` in `[-180, 180]`); mark intentional V1 shortcuts with `ponytail:` comments.
 - Out of scope: Automated turn-by-turn route optimization, PostgreSQL/Docker cluster, multi-GPU training runs.
+
+## Google Colab Assessment (Week 1 vs. Training Phase)
+- **Week 1 Verdict: NOT required.** All Week 1 deliverables — Spatial DB, GIS hydrology (`Slope`, `TWI`, 25m OSM snapping), Open-Meteo + AHP engine, FastAPI API, React + Leaflet dashboard, and the DL inference/Grad-CAM contract + training script — run and pass tests 100% locally inside `.worktrees/v1-implementation`.
+- **Week 2 Verdict: RECOMMENDED for model training.** Hardware check showed `NVIDIA GeForce RTX 3050 Laptop GPU` (`4096 MiB` VRAM, Driver `581.57`), `16` logical CPUs, and `Python 3.14.0`. Native TensorFlow (`> 2.10`) dropped Windows CUDA GPU support outside WSL2, and 4 GB VRAM is tight for ResNet50 + CBAM training batches. Use **Google Colab (free T4 16 GB GPU)** in Week 2 to train Stage-1 and Stage-2 weights on your labeled flood dataset, then export `.keras` (or ONNX) weights into `models/weights/`.
+
+## Week 1 Complete Execution Plan (Days 1–7)
+
+| Day | Focus & Task | Owner (Suggested 4-Way Split) | Deliverable & Exit Check |
+|---|---|---|---|
+| **Day 1** | **Task 1 (`spatial-db`)** | Member 1 (Backend/DB) | Create `.venv` from `C:\Python314\python.exe`, install `backend/requirements.txt`, implement `schema.sql`, `database.py`, `repository.py`. Exit: `pytest backend/tests/test_spatial_db.py -v` (3 pass). |
+| **Day 2** | **Task 3 (`gis-hydrology`)** + Bengaluru data prep | Member 2 (GIS/DEM) | Implement Planchon-Darboux sink fill, D8 flow acc., `Slope`, `TWI`, and 25m OSM road snapping; collect Bengaluru Urban study boundary + sample DEM/OSM extract. Exit: `pytest backend/tests/test_gis_hydrology.py -v` (3 pass). |
+| **Day 3** | **Task 4 (`ahp-risk-engine`)** | Member 3 (ML/AHP) | Implement `weather_client.py` (Open-Meteo + timeout fallback) and `ahp.py` (`R` formula + Saaty CR < 0.10 check). Exit: `pytest backend/tests/test_ahp_risk.py -v` (3 pass). |
+| **Day 4** | **Task 2 (`dl-severity`)** + Colab prep | Member 3 (ML/AHP) | Implement `relevance_filter.py`, `cbam_resnet50.py` (CAM+SAM+Focal Loss), `gradcam.py`, `pipeline.py` (`heuristic_fallback` when weights absent), and `train_cbam_resnet50.py` + `notebooks/train_cbam_colab.ipynb` prep; organize Week 2 dataset taxonomy (`L0..L3` + `Invalid`). Exit: `pytest backend/tests/test_dl_severity.py -v` passes. |
+| **Day 5** | **Task 5 (`api-ingestion`)** | Member 1 (Backend/DB) | Implement FastAPI `/api/incidents`, `/api/map/geojson`, `/api/advisory/nearby`, `/api/municipal/hotspots`, and `seed_demo_data.py` (12 Bengaluru segments). Exit: `pytest backend/tests -v` all green. |
+| **Day 6** | **Task 6 (`web-dashboard` Part 1)** | Member 4 (Frontend) | Scaffold Vite + React + Leaflet.js (`FloodMap.jsx`, `ReportModal.jsx`, timeframe `1h`/`6h`/`24h` + severity filters, `client.js`). Exit: Vitest map/filter tests pass. |
+| **Day 7** | **Task 6 (`web-dashboard` Part 2)** & E2E Demo | All (Member 4 leads UI) | Implement `GradCamModal.jsx`, `CommuterAdvisory.jsx` (500m warning), `MunicipalPanel.jsx` (BBMP queue + CSV/GeoJSON export). Run full Week 1 check: `pytest backend/tests -v`, `npm test -- --run`, `npm run build`, and live upload smoke check. |
 
 ## Review Focus
 1. **Invalid / corrupt / spoofed uploads:** Uploading zero-byte files, non-image bytes renamed `.jpg`, or indoor/selfie photos must return HTTP `422` without inserting into `incidents` (Tasks 2, 5).
@@ -62,10 +78,11 @@ In `backend/tests/test_spatial_db.py`, test:
 Run: `.\.venv\Scripts\python.exe -m pytest backend\tests\test_spatial_db.py -v`
 Expected: FAIL (`ModuleNotFoundError: No module named 'backend'` or missing files before venv/code setup).
 
-- [ ] **Step 3: Create `backend/requirements.txt`, install into Python 3.11 `.venv`, and implement `config.py`, `schema.sql`, `database.py`, `repository.py`**
+- [ ] **Step 3: Create `backend/requirements.txt` + `backend/requirements-ml.txt`, install core deps into `.venv` (`C:\Python314\python.exe -m venv .venv`), and implement `config.py`, `schema.sql`, `database.py`, `repository.py`**
 
 Key requirements:
-- `backend/requirements.txt`: `fastapi`, `uvicorn[standard]`, `pydantic>=2.6`, `python-multipart`, `numpy`, `pillow`, `opencv-python-headless`, `shapely`, `httpx`, `tensorflow>=2.16,<2.20`, `pytest`.
+- `backend/requirements.txt`: `fastapi`, `uvicorn[standard]`, `pydantic>=2.6`, `python-multipart`, `numpy`, `pillow`, `opencv-python-headless`, `shapely`, `httpx`, `pytest`.
+- `backend/requirements-ml.txt`: `tensorflow>=2.16,<2.20` (used in Google Colab for Week 2 training, or on local `python.org` 3.11/3.12).
 - `schema.sql`: defines `users`, `road_segments` (with `geom_geojson`, `min_lon`, `min_lat`, `max_lon`, `max_lat`, `latest_risk_score`, `latest_risk_level`), `road_segments_rtree` (`VIRTUAL TABLE ... USING rtree(id, min_lon, max_lon, min_lat, max_lat)`), `terrain_metrics` (`segment_id`, `slope_deg`, `slope_norm`, `twi_raw`, `twi_norm`, `flow_acc`), `incidents` (`id`, `user_id`, `segment_id`, `lat`, `lon`, `image_path`, `gradcam_path`, `severity_class`, `visual_score`, `risk_score`, `risk_level`, `snap_distance_m`, `snapped`, `created_at`), `weather_logs` (`id`, `lat`, `lon`, `precip_mm_hr`, `rain_3h_mm`, `source`, `fetched_at`).
 - `repository.py`: uses SQLite R-Tree bounding-box prefilter + `shapely`/Haversine distance in meters (`~111_320 m/deg` scaled by $\cos(\text{lat})$) so spatial snapping works reliably on Windows even without external `mod_spatialite.dll`. (Comment with `ponytail:` noting `mod_spatialite` upgrade path if native extension is installed.)
 
@@ -107,7 +124,7 @@ git commit -m "feat(spatial-db): add SpatiaLite/R-Tree schema and spatial reposi
 
 In `backend/tests/test_dl_severity.py`:
 - `test_rejects_corrupt_or_non_image_bytes()`: passes `b"not-an-image"` and `b""` to `validate_upload`, asserts `(False, reason)`.
-- `test_cbam_resnet50_model_shapes_and_focal_loss()`: builds `build_cbam_resnet50(num_classes=4)` and runs a `(1, 224, 224, 3)` dummy tensor forward pass + `weighted_focal_loss([0.15, 0.25, 0.30, 0.30])`; asserts output shape `(1, 4)`, probability sum $\approx 1.0$, and finite non-negative loss.
+- `test_cbam_resnet50_model_shapes_and_focal_loss()`: guarded by `pytest.importorskip("tensorflow")` on Python 3.14 without TF; builds `build_cbam_resnet50(num_classes=4)` and runs a `(1, 224, 224, 3)` dummy tensor forward pass + `weighted_focal_loss([0.15, 0.25, 0.30, 0.30])`, asserting output shape `(1, 4)`, probability sum $\approx 1.0$, and finite non-negative loss.
 - `test_pipeline_fallback_generates_gradcam_file(tmp_path)`: passes valid synthetic street-colored JPEG bytes without `.keras` weights on disk; asserts `is_valid is True`, `severity_class in {"L0", "L1", "L2", "L3"}`, `0.0 <= visual_score <= 1.0`, `model_mode == "heuristic_fallback"`, and `gradcam_out_path.exists()`.
 
 - [ ] **Step 2: Run test to verify it fails**
