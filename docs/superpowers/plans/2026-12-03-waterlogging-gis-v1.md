@@ -23,11 +23,25 @@
 - **When to Start Colab Training:** **Start dataset upload anytime; launch Colab training right after Day 4 (`Task 2: dl-severity`) completes** (running in parallel while Days 5–6 build the FastAPI API and Leaflet UI). Finishing Day 4 first locks the exact `onnxruntime` input/output contract (`(batch, 224, 224, 3)` `[0.0, 1.0]` RGB, `L0..L3`, `model_metadata.json`) and gives you `backend/tests/test_dl_severity.py` to smoke-test downloaded `.onnx` weights immediately before Day 7 E2E verification.
 - **Hardware Rationale:** Local Windows has `NVIDIA GeForce RTX 3050 Laptop GPU` (`4096 MiB` VRAM, Driver `581.57`) and `Python 3.14.0`. Native TensorFlow (`> 2.10`) dropped Windows CUDA GPU support outside WSL2, and 4 GB VRAM is tight for ResNet50 + CBAM training batches. Train on **Google Colab (free T4 16 GB GPU)** via `notebooks/train_cbam_resnet50_colab.ipynb`, export `.onnx` + `.keras` to `models/weights/`, and run local inference on Python 3.14 with `onnxruntime`.
 
-## Curated Public Datasets (for `MyDrive/GIS_Mapping/dataset/`)
-1. **Primary Street Flood-Depth Set (`L0`–`L3`):** **STURM-FloodDepth Flooded Cars** (`https://zenodo.org/records/14833532` — direct `flooded_cars.zip`, 175.8 MB, 3,367 images across Levels 0–4; map `Level 0 → L0_Dry`, `Level 1 → L1_Low`, `Level 2 → L2_Mod`, `Level 3+4 → L3_Severe`).
-2. **Multi-Object Reference Supplement (Pedestrians, Bikes, Cars, Buses):** **Flood Dataset-1 (IIT Guwahati)** (`https://data.mendeley.com/datasets/px48m7vwvf/3` — direct `FloodDET.zip`, 304 MB, MS COCO submersion levels 0–10 + non-flooded negatives) to broaden beyond car-only crops for Bengaluru streets.
-3. **Wide-Angle Dry/Flooded Street Supplement:** **AlleyFloodnet** (`https://www.kaggle.com/datasets/seonyseony/alleyfloodnet` — 1,110 street images, 67.49 MB) or **Roadway Flooding Dataset** (`https://data.mendeley.com/datasets/t395bwcvbw/1` — 16 MB, 441 roadway images) to strengthen `L0_Dry` road scenes.
-4. **Stage-1 Negatives (`Invalid/NonStreet`):** **IndoorOutdoorNet-20K** (`https://huggingface.co/datasets/prithivMLmods/IndoorOutdoorNet-20K`) or **Indoor Scene Classification** (`https://huggingface.co/datasets/keremberke/indoor-scene-classification`) — sample ~1,000–1,500 `Indoor` images for Stage-1 rejection of non-street uploads.
+## Curated Public Datasets & Classification Mapping (for `MyDrive/GIS_Mapping/dataset/`)
+1. **Primary Street Flood-Depth Set (`L0`–`L3`):** **STURM-FloodDepth Flooded Cars** (`https://zenodo.org/records/14833532` — `flooded_cars.zip`, 3,367 images across Levels 0–4):
+   - `Level 0` → `L0_Dry/`
+   - `Level 1` → `L1_Low/` (`<15cm`)
+   - `Level 2` → `L2_Mod/` (`15–30cm`)
+   - `Level 3` & `Level 4` → `L3_Severe/` (`>30cm`)
+2. **Multi-Object Reference Supplement (Pedestrians, Bikes, Cars, Buses):** **Flood Dataset-1 (IIT Guwahati)** (`https://data.mendeley.com/datasets/px48m7vwvf/3` — `FloodDET.zip`, MS COCO JSON):
+   - Category IDs `1–44` encode 11 submersion levels (`(category_id - 1) % 11` gives `0..10`). Map each image by its **maximum** object submersion level: non-flooded / `0` → `L0_Dry/`, `1–2` → `L1_Low/`, `3–4` → `L2_Mod/`, `5–10` → `L3_Severe/`.
+3. **Wide-Angle Dry/Flooded Street Supplement:** **AlleyFloodnet** (`https://www.kaggle.com/datasets/seonyseony/alleyfloodnet`) or **Roadway Flooding Dataset** (`https://data.mendeley.com/datasets/t395bwcvbw/1`):
+   - `non-flooding` → `L0_Dry/` (adds wide street backgrounds beyond car crops). Keep unbinned `flooding` images out of depth classes unless manually sorted into `L1_Low`/`L2_Mod`/`L3_Severe`.
+4. **Stage-1 Negatives (`Invalid/NonStreet`):** **IndoorOutdoorNet-20K** (`https://huggingface.co/datasets/prithivMLmods/IndoorOutdoorNet-20K`) or **Indoor Scene Classification** (`https://huggingface.co/datasets/keremberke/indoor-scene-classification`):
+   - Sample ~`1,500–2,500` `Indoor` images into `Invalid/NonStreet/` (roughly balanced 1:1–1:2 against total valid street images across `L0`–`L3`).
+
+### Google Drive & Colab Setup Procedure
+1. Create a local staging folder `dataset/` with 5 subfolders (`Invalid/NonStreet/`, `L0_Dry/`, `L1_Low/`, `L2_Mod/`, `L3_Severe/`), sort images per the rules above, and zip into `dataset.zip` (single-file upload avoids slow Drive web UI drops on 5,000+ JPGs).
+2. In Google Drive create `MyDrive/GIS_Mapping/`, upload `dataset.zip` (or unzipped `dataset/` folder) and `notebooks/train_cbam_resnet50_colab.ipynb`.
+3. Open `train_cbam_resnet50_colab.ipynb` in Google Colab → **Runtime → Change runtime type → T4 GPU**.
+4. In Cell 2, set `GENERATE_SYNTHETIC_SMOKE_DATA = False` (if using real data); if using `dataset.zip`, unzip to `/content/dataset` and set `DATASET_ROOT = Path("/content/dataset")` for fast local SSD reads while keeping `OUTPUT_DIR = Path("/content/drive/MyDrive/GIS_Mapping/models/weights")`.
+5. Run Cells 1–7 in order (`tf2onnx` + `onnxruntime` parity check), then download the 5 exported files from `MyDrive/GIS_Mapping/models/weights/` into `.worktrees/v1-implementation/models/weights/` and verify with `.\.venv\Scripts\python.exe -m unittest backend\tests\test_dl_severity.py -v`.
 
 ## Week 1 Complete Execution Plan (Days 1–7)
 
