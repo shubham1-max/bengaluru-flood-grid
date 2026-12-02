@@ -317,3 +317,136 @@ def get_segment_history_count(
         (segment_id, cutoff_iso),
     ).fetchone()
     return int(row["cnt"]) if row else 0
+
+
+def get_segment_terrain(
+    conn: sqlite3.Connection,
+    segment_id: str,
+) -> dict[str, float] | None:
+    """Return terrain metrics for `segment_id`, or None if unavailable."""
+    row = conn.execute(
+        """
+        SELECT slope_deg, slope_norm, twi_raw, twi_norm, flow_acc
+        FROM terrain_metrics
+        WHERE segment_id = ?
+        """,
+        (segment_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "slope_deg": float(row["slope_deg"]),
+        "slope_norm": float(row["slope_norm"]),
+        "twi_raw": float(row["twi_raw"]),
+        "twi_norm": float(row["twi_norm"]),
+        "flow_acc": float(row["flow_acc"]),
+    }
+
+
+def update_segment_risk(
+    conn: sqlite3.Connection,
+    segment_id: str,
+    risk_score: float,
+    risk_level: str,
+) -> None:
+    """Update a road segment's latest computed AHP risk score and tier label."""
+    conn.execute(
+        """
+        UPDATE road_segments
+        SET latest_risk_score = ?,
+            latest_risk_level = ?,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        WHERE id = ?
+        """,
+        (float(risk_score), risk_level, segment_id),
+    )
+    conn.commit()
+
+
+def list_road_segments(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Return all road segments joined with their terrain metrics."""
+    rows = conn.execute(
+        """
+        SELECT rs.id, rs.name, rs.geom_geojson, rs.latest_risk_score,
+               rs.latest_risk_level, rs.updated_at,
+               COALESCE(tm.twi_norm, 0.5) AS twi_norm,
+               COALESCE(tm.slope_norm, 0.5) AS slope_norm,
+               COALESCE(tm.twi_raw, 0.0) AS twi_raw,
+               COALESCE(tm.slope_deg, 0.0) AS slope_deg
+        FROM road_segments AS rs
+        LEFT JOIN terrain_metrics AS tm ON tm.segment_id = rs.id
+        ORDER BY rs.latest_risk_score DESC, rs.name ASC
+        """
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def insert_weather_log(
+    conn: sqlite3.Connection,
+    lat: float,
+    lon: float,
+    precip_mm_hr: float,
+    rain_3h_mm: float,
+    source: str,
+) -> int:
+    """Persist a rainfall observation in `weather_logs` and return its row ID."""
+    _validate_lat_lon(lat, lon)
+    cur = conn.execute(
+        """
+        INSERT INTO weather_logs (lat, lon, precip_mm_hr, rain_3h_mm, source)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (lat, lon, float(precip_mm_hr), float(rain_3h_mm), source),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def get_latest_cached_rain_norm(conn: sqlite3.Connection) -> float:
+    """Compute normalized rainfall from the most recent cached Open-Meteo log."""
+    row = conn.execute(
+        """
+        SELECT precip_mm_hr, rain_3h_mm
+        FROM weather_logs
+        WHERE source = 'open-meteo'
+        ORDER BY fetched_at DESC, id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        return 0.0
+    precip_mm_hr = max(0.0, float(row["precip_mm_hr"]))
+    rain_3h_mm = max(0.0, float(row["rain_3h_mm"]))
+    # ponytail: mirrors weather_client V1 storm ceiling (50 mm/hr or 100 mm/3h -> 1.0)
+    return round(min(1.0, max(precip_mm_hr / 50.0, rain_3h_mm / 100.0)), 4)
+
+
+def list_municipal_hotspots(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Return road segments prioritized by risk score and historical incident recurrence."""
+    rows = conn.execute(
+        """
+        SELECT rs.id AS segment_id,
+               rs.name,
+               rs.latest_risk_score AS risk_score,
+               rs.latest_risk_level AS risk_level,
+               COALESCE(tm.twi_norm, 0.5) AS twi_norm,
+               COALESCE(tm.slope_norm, 0.5) AS slope_norm,
+               COUNT(inc.id) AS total_incidents,
+               COALESCE(
+                   SUM(CASE WHEN inc.severity_class = 'L3' OR inc.risk_level = 'Severe / High' THEN 1 ELSE 0 END),
+                   0
+               ) AS severe_incidents,
+               MAX(inc.created_at) AS latest_incident_at
+        FROM road_segments AS rs
+        LEFT JOIN terrain_metrics AS tm ON tm.segment_id = rs.id
+        LEFT JOIN incidents AS inc ON inc.segment_id = rs.id
+        GROUP BY rs.id
+        ORDER BY rs.latest_risk_score DESC, severe_incidents DESC, total_incidents DESC, rs.name ASC
+        """
+    ).fetchall()
+    hotspots: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows, start=1):
+        item = dict(row)
+        item["priority_rank"] = idx
+        hotspots.append(item)
+    return hotspots
