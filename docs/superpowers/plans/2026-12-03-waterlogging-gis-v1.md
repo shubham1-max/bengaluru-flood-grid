@@ -112,37 +112,38 @@ git commit -m "feat(spatial-db): add SpatiaLite/R-Tree schema and spatial reposi
 - Create: `backend/tests/test_dl_severity.py`
 
 **Interfaces:**
-- Consumes: raw image bytes (`bytes`) and optional paths to Stage-1 / Stage-2 `.keras` weights
+- Consumes: raw image bytes (`bytes`) and optional `models/weights/` artifacts (`stage1_relevance.onnx` / `.keras`, `stage2_cbam_resnet50.onnx` / `.keras`)
 - Produces:
-  - `relevance_filter.validate_upload(image_bytes: bytes) -> tuple[bool, str]` (checks magic bytes / Pillow decode + outdoor street relevance filter)
+  - `relevance_filter.validate_upload(image_bytes: bytes, weights_dir: Path | None = None) -> tuple[bool, str]` (checks magic bytes / Pillow decode + Stage-1 ONNX/Keras relevance filter or heuristic sanity gate)
   - `cbam_resnet50.build_cbam_resnet50(num_classes: int = 4, input_shape: tuple[int, int, int] = (224, 224, 3)) -> tf.keras.Model`
   - `cbam_resnet50.weighted_focal_loss(alpha: list[float], gamma: float = 2.0)`
   - `gradcam.save_gradcam_overlay(rgb_array: np.ndarray, heatmap: np.ndarray, out_path: Path) -> Path`
-  - `pipeline.classify_street_image(image_bytes: bytes, gradcam_out_path: Path) -> SeverityResult` where `SeverityResult` has `is_valid`, `rejection_reason`, `severity_class` (`"L0"|"L1"|"L2"|"L3"`), `visual_score` (`float` in `[0,1]`), `class_probs` (`dict[str, float]`), `gradcam_path`, `model_mode` (`"cbam_resnet50"|"heuristic_fallback"`).
+  - `pipeline.classify_street_image(image_bytes: bytes, gradcam_out_path: Path, weights_dir: Path | None = None) -> SeverityResult` where `SeverityResult` has `is_valid`, `rejection_reason`, `severity_class` (`"L0"|"L1"|"L2"|"L3"`), `visual_score` (`float` in `[0,1]`), `class_probs` (`dict[str, float]`), `gradcam_path`, `model_mode` (`"cbam_onnx"|"cbam_resnet50"|"heuristic_fallback"`).
 
 - [ ] **Step 1: Write the failing test**
 
-In `backend/tests/test_dl_severity.py`:
-- `test_rejects_corrupt_or_non_image_bytes()`: passes `b"not-an-image"` and `b""` to `validate_upload`, asserts `(False, reason)`.
-- `test_cbam_resnet50_model_shapes_and_focal_loss()`: guarded by `pytest.importorskip("tensorflow")` on Python 3.14 without TF; builds `build_cbam_resnet50(num_classes=4)` and runs a `(1, 224, 224, 3)` dummy tensor forward pass + `weighted_focal_loss([0.15, 0.25, 0.30, 0.30])`, asserting output shape `(1, 4)`, probability sum $\approx 1.0$, and finite non-negative loss.
-- `test_pipeline_fallback_generates_gradcam_file(tmp_path)`: passes valid synthetic street-colored JPEG bytes without `.keras` weights on disk; asserts `is_valid is True`, `severity_class in {"L0", "L1", "L2", "L3"}`, `0.0 <= visual_score <= 1.0`, `model_mode == "heuristic_fallback"`, and `gradcam_out_path.exists()`.
+In `backend/tests/test_dl_severity.py` (`unittest`):
+- `test_rejects_corrupt_or_non_image_bytes()`: passes `b"not-an-image"`, `b""`, and a solid-color frame to `validate_upload`, asserts `(False, reason)`.
+- `test_cbam_resnet50_model_shapes_and_focal_loss()`: guarded by `@unittest.skipUnless(HAS_TF, "tensorflow not installed")` on Python 3.14 without TF; builds `build_cbam_resnet50(num_classes=4)` and runs a `(1, 224, 224, 3)` dummy tensor forward pass + `weighted_focal_loss([0.15, 0.25, 0.30, 0.30])`, asserting output shape `(1, 4)`, probability sum $\approx 1.0$, and finite non-negative loss.
+- `test_pipeline_fallback_generates_gradcam_file()`: passes valid synthetic street-colored JPEG bytes without `.onnx`/`.keras` weights on disk; asserts `is_valid is True`, `severity_class in {"L0", "L1", "L2", "L3"}`, `0.0 <= visual_score <= 1.0`, `model_mode == "heuristic_fallback"`, and `gradcam_out_path.exists()`.
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `.\.venv\Scripts\python.exe -m pytest backend\tests\test_dl_severity.py -v`
+Run: `.\.venv\Scripts\python.exe -m unittest backend\tests\test_dl_severity.py -v`
 Expected: FAIL (`ModuleNotFoundError: No module named 'backend.app.ml'`).
 
 - [ ] **Step 3: Implement `relevance_filter.py`, `cbam_resnet50.py`, `gradcam.py`, `pipeline.py`, and `train_cbam_resnet50.py`**
 
 Key requirements:
-- `cbam_resnet50.py`: Implements Channel Attention Module (shared MLP over global avg + max pooling) + Spatial Attention Module (`7x7` conv over channel avg + max) attached to `ResNet50(include_top=False, weights=None_or_imagenet)` feature maps, plus `weighted_focal_loss`.
-- `relevance_filter.py`: Validates image decoding via Pillow (`Image.verify()`), minimum resolution (`>= 64x64`), and either Stage-1 Keras classifier (when weights exist) or basic variance/aspect/saturation sanity check (rejecting blank/solid-color corrupt frames; marked `ponytail:` until Stage-1 weights are trained).
-- `pipeline.py`: Maps predicted class probs `[P0, P1, P2, P3]` to continuous $S_{\text{vis}} = (0.0\cdot P_0 + 0.33\cdot P_1 + 0.67\cdot P_2 + 1.0\cdot P_3)$. When trained `.keras` weights are absent, computes deterministic color/reflection heuristic + spatial saliency heatmap via `gradcam.save_gradcam_overlay` and marks `model_mode="heuristic_fallback"`.
+- `cbam_resnet50.py`: Implements Channel Attention Module (shared MLP over global avg + max pooling) + Spatial Attention Module (`7x7` conv over channel avg + max) attached to `ResNet50` feature maps, plus `weighted_focal_loss` (lazy-imports `tensorflow` so importing `backend.app.ml` on Python 3.14 never crashes).
+- `relevance_filter.py`: Validates image decoding via Pillow (`Image.verify()`), minimum resolution (`>= 64x64`), and runs `stage1_relevance.onnx` via `onnxruntime` when present, `stage1_relevance.keras` if TF available, or variance/aspect sanity check (rejecting blank/solid-color corrupt frames; marked `ponytail:` until Stage-1 weights are supplied).
+- `gradcam.py`: Generates heatmap overlay JPEG/PNG using `numpy` + `pillow` / `matplotlib` (no hard dependency on `cv2` so offline `.venv` runs cleanly).
+- `pipeline.py`: Prefers `stage2_cbam_resnet50.onnx` via `onnxruntime` (`model_mode="cbam_onnx"`), then `.keras` (`model_mode="cbam_resnet50"`), else deterministic reflection/color heuristic + spatial saliency heatmap (`model_mode="heuristic_fallback"`). Maps `[P0, P1, P2, P3]` to $S_{\text{vis}} = 0.0\cdot P_0 + 0.33\cdot P_1 + 0.67\cdot P_2 + 1.0\cdot P_3$.
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `.\.venv\Scripts\python.exe -m pytest backend\tests\test_dl_severity.py -v`
-Expected: PASS (3 passed).
+Run: `.\.venv\Scripts\python.exe -m unittest backend\tests\test_dl_severity.py -v`
+Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
