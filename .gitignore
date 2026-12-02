@@ -1,0 +1,26 @@
+# Worktrees & tooling
+.worktrees/
+worktrees/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+.env
+.env.*
+!.env.example
+
+# Local runtime artifacts (keep structure, ignore generated data)
+data/*.db
+data/*.sqlite
+data/*.gpkg
+data/uploads/
+data/gradcam/
+models/weights/*.h5
+models/weights/*.keras
+models/weights/*.pt
