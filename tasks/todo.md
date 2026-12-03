@@ -10,5 +10,5 @@
 - [x] **Task 10 (Day 12):** Add grid-clustered `POST /api/risk/refresh-weather` + live weather/`model_mode` telemetry badge in UI
   - Verify: `unittest` + `vitest` (6/6 passed) + `vite build`
 - [x] **Checkpoint 2:** All 5 AHP equation inputs verified real-time/real-DEM + model metrics captured
-- [ ] **Task 11 (Day 13):** Live full-stack E2E QA (upload -> 422/201 -> `cbam_onnx` -> Grad-CAM -> 500m advisory -> BBMP CSV + weather refresh)
+- [x] **Task 11 (Day 13):** Live full-stack E2E QA (upload -> 422/201 -> `cbam_onnx` -> Grad-CAM -> 500m advisory -> BBMP CSV + weather refresh)
 - [x] **Task 12 (Day 14):** Write root `README.md` & viva demo runbook; final clean-tree test verification
