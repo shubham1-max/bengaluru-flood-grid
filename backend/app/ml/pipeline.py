@@ -63,6 +63,40 @@ def _normalize_probs(raw_probs: np.ndarray) -> np.ndarray:
     return probs / total
 
 
+def _normalize_onnx_cam(raw_cam: np.ndarray) -> np.ndarray | None:
+    """Reduce a (1, H, W) or (1, H, W, C) ONNX CAM tensor to a [0, 1] 2D (H, W) heatmap."""
+    cam = np.asarray(raw_cam, dtype=np.float32)
+    if cam.ndim == 4:
+        cam = cam[0]
+    if cam.ndim == 3:
+        if cam.shape[0] == 1 and cam.shape[1] > 1 and cam.shape[2] > 1:
+            cam = cam[0]
+        else:
+            cam = np.mean(cam, axis=-1)
+    if cam.ndim != 2 or cam.size == 0 or not np.isfinite(cam).all():
+        return None
+    cam_min, cam_max = float(cam.min()), float(cam.max())
+    if cam_max - cam_min <= 1e-8:
+        return None
+    return ((cam - cam_min) / (cam_max - cam_min)).astype(np.float32)
+
+
+def get_active_model_mode(weights_dir: Path | None = None) -> str:
+    """Return active Stage-2 inference backend based on available weights and runtime."""
+    resolved_dir = weights_dir if weights_dir is not None else get_settings().weights_dir
+    if (
+        (resolved_dir / "stage1_relevance.onnx").exists()
+        and (resolved_dir / "stage2_cbam_resnet50.onnx").exists()
+    ):
+        return "cbam_onnx"
+    if (
+        (resolved_dir / "stage2_cbam_resnet50.keras").exists()
+        and importlib.util.find_spec("tensorflow") is not None
+    ):
+        return "cbam_resnet50"
+    return "heuristic_fallback"
+
+
 def _heuristic_stage2_probs(rgb_array: np.ndarray) -> np.ndarray:
     """Deterministic lower-frame road waterlogging estimator used when weights are absent."""
     # ponytail: calibrated RGB heuristic over bottom half of image until Colab weights are placed in models/weights/
@@ -115,10 +149,12 @@ def classify_street_image(
         img_batch = preprocess_for_model(rgb_array)
         session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
         input_name = session.get_inputs()[0].name
-        raw_probs = session.run(None, {input_name: img_batch})[0][0]
-        probs = _normalize_probs(raw_probs)
-        # ponytail: ONNX graph exports softmax probs only; use spatial saliency proxy unless Grad-CAM head is exported
-        heatmap = compute_spatial_saliency(rgb_array)
+        outputs = session.run(None, {input_name: img_batch})
+        probs = _normalize_probs(outputs[0][0])
+        heatmap = _normalize_onnx_cam(outputs[1]) if len(outputs) >= 2 else None
+        if heatmap is None:
+            # ponytail: single-output ONNX exports softmax probs only; fallback to spatial saliency proxy.
+            heatmap = compute_spatial_saliency(rgb_array)
         model_mode = "cbam_onnx"
     elif keras_path.exists() and importlib.util.find_spec("tensorflow") is not None:
         import tensorflow as tf  # Lazy import so Python 3.14 without TF runs cleanly

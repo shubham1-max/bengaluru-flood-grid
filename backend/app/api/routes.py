@@ -30,7 +30,7 @@ from backend.app.db.repository import (
     list_road_segments,
     update_segment_risk,
 )
-from backend.app.ml.pipeline import classify_street_image
+from backend.app.ml.pipeline import classify_street_image, get_active_model_mode
 from backend.app.risk.ahp import AhpInputs, compute_ahp_risk
 from backend.app.risk.weather_client import fetch_rainfall
 
@@ -69,9 +69,13 @@ def _vehicle_guidance(risk_level: str, severity_class: str | None = None) -> str
 
 
 @router.get("/health")
-def health() -> dict[str, str]:
-    """Liveness check endpoint."""
-    return {"status": "ok"}
+def health(request: Request) -> dict[str, str]:
+    """Liveness and active model mode check endpoint."""
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    return {
+        "status": "ok",
+        "model_mode": get_active_model_mode(settings.weights_dir),
+    }
 
 
 @router.post("/incidents", status_code=201)
@@ -386,3 +390,99 @@ def get_municipal_hotspots(
         )
 
     return {"hotspots": hotspots, "total": len(hotspots)}
+
+
+def _segment_midpoint(geom_geojson: str) -> tuple[float, float] | None:
+    coords = json.loads(geom_geojson).get("coordinates") or []
+    if not coords:
+        return None
+    mid_lat = sum(float(pt[1]) for pt in coords) / len(coords)
+    mid_lon = sum(float(pt[0]) for pt in coords) / len(coords)
+    return mid_lat, mid_lon
+
+
+@router.post("/risk/refresh-weather")
+def refresh_weather_risk(request: Request) -> dict[str, Any]:
+    """Refresh AHP road risk across all segments using 0.02-deg grid-clustered Open-Meteo rainfall."""
+    conn, settings = _get_runtime(request)
+    segments = list_road_segments(conn)
+    if not segments:
+        return {
+            "segments_updated": 0,
+            "weather_cells_fetched": 0,
+            "rain_norm_avg": 0.0,
+            "source": "none",
+        }
+
+    latest_visual_by_segment: dict[str, float] = {}
+    for inc in list_incidents(conn, hours=24):
+        seg_id = inc.get("segment_id")
+        if seg_id is not None and seg_id not in latest_visual_by_segment:
+            latest_visual_by_segment[str(seg_id)] = float(inc["visual_score"])
+
+    cached_rain_norm = get_latest_cached_rain_norm(conn)
+    weather_by_cell: dict[tuple[int, int], Any] = {}
+    segment_cells: list[tuple[dict[str, Any], tuple[int, int]]] = []
+
+    for seg in segments:
+        midpoint = _segment_midpoint(seg["geom_geojson"])
+        if midpoint is None:
+            continue
+        mid_lat, mid_lon = midpoint
+        cell_idx = (round(mid_lat / 0.02), round(mid_lon / 0.02))
+        segment_cells.append((seg, cell_idx))
+        if cell_idx not in weather_by_cell:
+            cell_lat = max(-90.0, min(90.0, round(cell_idx[0] * 0.02, 4)))
+            cell_lon = max(-180.0, min(180.0, round(cell_idx[1] * 0.02, 4)))
+            weather = fetch_rainfall(
+                cell_lat,
+                cell_lon,
+                fallback_rain_norm=cached_rain_norm,
+                settings=settings,
+            )
+            insert_weather_log(
+                conn,
+                lat=cell_lat,
+                lon=cell_lon,
+                precip_mm_hr=weather.precip_mm_hr,
+                rain_3h_mm=weather.rain_3h_mm,
+                source=weather.source,
+            )
+            weather_by_cell[cell_idx] = weather
+
+    total_rain_norm = 0.0
+    for seg, cell_idx in segment_cells:
+        seg_id = str(seg["id"])
+        weather = weather_by_cell[cell_idx]
+        visual_score = latest_visual_by_segment.get(seg_id, 0.0)
+        hist_count = get_segment_history_count(conn, seg_id, days=30)
+        # ponytail: mirrors POST /api/incidents 30-day recurrence scaling (5 incidents -> 1.0).
+        history_norm = min(1.0, hist_count / 5.0)
+        risk_score, risk_level = compute_ahp_risk(
+            AhpInputs(
+                visual_score=visual_score,
+                rain_norm=weather.rain_norm,
+                twi_norm=float(seg["twi_norm"]),
+                slope_norm=float(seg["slope_norm"]),
+                history_norm=history_norm,
+            ),
+            settings=settings,
+        )
+        update_segment_risk(conn, seg_id, risk_score, risk_level)
+        total_rain_norm += float(weather.rain_norm)
+
+    sources = {w.source for w in weather_by_cell.values()}
+    if not sources:
+        source = "none"
+    elif len(sources) == 1:
+        source = next(iter(sources))
+    else:
+        source = "mixed"
+
+    updated_count = len(segment_cells)
+    return {
+        "segments_updated": updated_count,
+        "weather_cells_fetched": len(weather_by_cell),
+        "rain_norm_avg": round(total_rain_norm / updated_count, 4) if updated_count else 0.0,
+        "source": source,
+    }

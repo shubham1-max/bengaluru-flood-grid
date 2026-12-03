@@ -15,7 +15,13 @@ import numpy as np
 from PIL import Image
 
 from backend.app.config import Settings
-from backend.app.db.repository import insert_weather_log
+from backend.app.db.repository import (
+    IncidentCreate,
+    insert_incident,
+    insert_weather_log,
+    list_road_segments,
+    upsert_road_segment,
+)
 from backend.app.main import create_app
 from backend.app.risk.weather_client import WeatherObservation
 from backend.scripts.seed_demo_data import seed_demo_data
@@ -77,7 +83,24 @@ class TestWaterloggingAPI(unittest.TestCase):
     def test_health_endpoint(self) -> None:
         resp = self.client.get("/api/health")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), {"status": "ok"})
+        self.assertEqual(resp.json(), {"status": "ok", "model_mode": "heuristic_fallback"})
+
+        # When both Stage-1 and Stage-2 ONNX weights exist, health reports cbam_onnx
+        self.settings.weights_dir.mkdir(parents=True, exist_ok=True)
+        (self.settings.weights_dir / "stage1_relevance.onnx").write_bytes(b"stub")
+        (self.settings.weights_dir / "stage2_cbam_resnet50.onnx").write_bytes(b"stub")
+        resp_onnx = self.client.get("/api/health")
+        self.assertEqual(resp_onnx.status_code, 200)
+        self.assertEqual(resp_onnx.json(), {"status": "ok", "model_mode": "cbam_onnx"})
+
+        # When ONNX files are absent but Keras + TensorFlow are available, health reports cbam_resnet50
+        (self.settings.weights_dir / "stage1_relevance.onnx").unlink()
+        (self.settings.weights_dir / "stage2_cbam_resnet50.onnx").unlink()
+        (self.settings.weights_dir / "stage2_cbam_resnet50.keras").write_bytes(b"stub")
+        with patch("backend.app.ml.pipeline.importlib.util.find_spec", return_value=object()):
+            resp_keras = self.client.get("/api/health")
+        self.assertEqual(resp_keras.status_code, 200)
+        self.assertEqual(resp_keras.json(), {"status": "ok", "model_mode": "cbam_resnet50"})
 
     def test_post_incident_rejects_bad_gps_and_invalid_image(self) -> None:
         street_bytes = _make_street_image_bytes()
@@ -303,6 +326,74 @@ class TestWaterloggingAPI(unittest.TestCase):
         self.assertIsNone(body_50km["segment_id"])
         self.assertIsNone(body_50km["snap_distance_m"])
         self.assertFalse(body_50km["snapped"])
+
+    def test_refresh_weather_batches_spatial_cells_and_updates_risks(self) -> None:
+        conn = self.app.state.db_conn
+
+        # Two segments inside the same 0.02-deg cell (12.96, 77.58)
+        upsert_road_segment(
+            conn,
+            segment_id="seg-cell-a1",
+            name="KR Road North",
+            coords=[(12.9590, 77.5735), (12.9595, 77.5745)],
+            twi_norm=0.80,
+            slope_norm=0.20,
+        )
+        upsert_road_segment(
+            conn,
+            segment_id="seg-cell-a2",
+            name="KR Road South",
+            coords=[(12.9610, 77.5760), (12.9620, 77.5770)],
+            twi_norm=0.40,
+            slope_norm=0.60,
+        )
+
+        # Recent incident on seg-cell-a1 (within 24h) contributes visual_score=0.8 and history=1/5=0.2
+        insert_incident(
+            conn,
+            IncidentCreate(
+                lat=12.9592,
+                lon=77.5738,
+                image_path="/uploads/a1.jpg",
+                gradcam_path="/gradcam/a1.png",
+                severity_class="L3",
+                visual_score=0.8,
+                risk_score=0.5,
+                risk_level="Moderate",
+                segment_id="seg-cell-a1",
+                snap_distance_m=5.0,
+                snapped=True,
+            ),
+        )
+
+        mock_weather = WeatherObservation(
+            precip_mm_hr=40.0,
+            rain_3h_mm=60.0,
+            rain_norm=0.8,
+            source="open-meteo",
+        )
+
+        with patch("backend.app.api.routes.fetch_rainfall", return_value=mock_weather) as mock_fetch:
+            resp = self.client.post("/api/risk/refresh-weather")
+
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["segments_updated"], 2)
+        self.assertEqual(body["weather_cells_fetched"], 1)
+        self.assertAlmostEqual(body["rain_norm_avg"], 0.8, places=4)
+        self.assertEqual(body["source"], "open-meteo")
+        self.assertEqual(mock_fetch.call_count, 1)
+
+        weather_count = conn.execute("SELECT COUNT(*) FROM weather_logs").fetchone()[0]
+        self.assertEqual(weather_count, 1)
+
+        segments = {seg["id"]: seg for seg in list_road_segments(conn)}
+        # seg-cell-a1: 0.40*0.8 + 0.25*0.8 + 0.15*0.8 + 0.10*(1-0.2) + 0.10*0.2 = 0.74 -> Severe / High
+        self.assertAlmostEqual(segments["seg-cell-a1"]["latest_risk_score"], 0.74, places=4)
+        self.assertEqual(segments["seg-cell-a1"]["latest_risk_level"], "Severe / High")
+        # seg-cell-a2: 0.40*0.0 + 0.25*0.8 + 0.15*0.4 + 0.10*(1-0.6) + 0.10*0.0 = 0.30 -> Low
+        self.assertAlmostEqual(segments["seg-cell-a2"]["latest_risk_score"], 0.30, places=4)
+        self.assertEqual(segments["seg-cell-a2"]["latest_risk_level"], "Low")
 
 
 if __name__ == "__main__":

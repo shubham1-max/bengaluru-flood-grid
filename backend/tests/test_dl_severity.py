@@ -220,6 +220,105 @@ class TestDlSeverityPipeline(unittest.TestCase):
             self.assertFalse(rejected.is_valid)
             self.assertFalse(reject_out.exists())
 
+    def test_onnx_dual_output_cam_and_single_output_fallback(self) -> None:
+        from backend.app.ml.gradcam import save_gradcam_overlay
+        from backend.app.ml.pipeline import classify_street_image
+
+        street_bytes = _make_synthetic_street_jpeg(flooded=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            weights_dir = tmp_path / "weights"
+            weights_dir.mkdir()
+            (weights_dir / "stage1_relevance.onnx").write_bytes(b"stub")
+            (weights_dir / "stage2_cbam_resnet50.onnx").write_bytes(b"stub")
+
+            def _make_s1_session() -> MagicMock:
+                s1 = MagicMock()
+                s1.get_inputs.return_value = [MagicMock(name="input")]
+                s1.get_inputs.return_value[0].name = "input"
+                s1.run.return_value = [np.array([[0.95]], dtype=np.float32)]
+                return s1
+
+            # 1) Dual-output (probs, cam_map) with (1, H, W)
+            cam_3d = np.arange(49, dtype=np.float32).reshape(1, 7, 7) * 2.0 + 5.0
+            s2_dual_3d = MagicMock()
+            s2_dual_3d.get_inputs.return_value = [MagicMock(name="input")]
+            s2_dual_3d.get_inputs.return_value[0].name = "input"
+            s2_dual_3d.run.return_value = [
+                np.array([[0.10, 0.20, 0.50, 0.20]], dtype=np.float32),
+                cam_3d,
+            ]
+
+            captured_heatmaps: list[np.ndarray] = []
+
+            def _spy_save(rgb_array: np.ndarray, heatmap: np.ndarray, out_path: Path, alpha: float = 0.42) -> Path:
+                captured_heatmaps.append(np.asarray(heatmap, dtype=np.float32))
+                return save_gradcam_overlay(rgb_array, heatmap, out_path, alpha=alpha)
+
+            out_3d = tmp_path / "dual_3d.png"
+            with (
+                patch("onnxruntime.InferenceSession", side_effect=[_make_s1_session(), s2_dual_3d]),
+                patch("backend.app.ml.pipeline.compute_spatial_saliency") as mock_saliency,
+                patch("backend.app.ml.pipeline.save_gradcam_overlay", side_effect=_spy_save),
+            ):
+                res_3d = classify_street_image(street_bytes, gradcam_out_path=out_3d, weights_dir=weights_dir)
+
+            self.assertTrue(res_3d.is_valid)
+            self.assertEqual(res_3d.model_mode, "cbam_onnx")
+            mock_saliency.assert_not_called()
+            self.assertEqual(captured_heatmaps[0].shape, (7, 7))
+            self.assertAlmostEqual(float(captured_heatmaps[0].min()), 0.0, places=5)
+            self.assertAlmostEqual(float(captured_heatmaps[0].max()), 1.0, places=5)
+            self.assertTrue(out_3d.exists())
+
+            # 2) Dual-output (probs, cam_map) with (1, H, W, C)
+            cam_4d = np.linspace(1.0, 10.0, 7 * 7 * 4, dtype=np.float32).reshape(1, 7, 7, 4)
+            s2_dual_4d = MagicMock()
+            s2_dual_4d.get_inputs.return_value = [MagicMock(name="input")]
+            s2_dual_4d.get_inputs.return_value[0].name = "input"
+            s2_dual_4d.run.return_value = [
+                np.array([[0.05, 0.15, 0.30, 0.50]], dtype=np.float32),
+                cam_4d,
+            ]
+
+            captured_heatmaps.clear()
+            out_4d = tmp_path / "dual_4d.png"
+            with (
+                patch("onnxruntime.InferenceSession", side_effect=[_make_s1_session(), s2_dual_4d]),
+                patch("backend.app.ml.pipeline.compute_spatial_saliency") as mock_saliency,
+                patch("backend.app.ml.pipeline.save_gradcam_overlay", side_effect=_spy_save),
+            ):
+                res_4d = classify_street_image(street_bytes, gradcam_out_path=out_4d, weights_dir=weights_dir)
+
+            self.assertTrue(res_4d.is_valid)
+            self.assertEqual(res_4d.severity_class, "L3")
+            mock_saliency.assert_not_called()
+            self.assertEqual(captured_heatmaps[0].shape, (7, 7))
+            self.assertAlmostEqual(float(captured_heatmaps[0].min()), 0.0, places=5)
+            self.assertAlmostEqual(float(captured_heatmaps[0].max()), 1.0, places=5)
+            self.assertTrue(out_4d.exists())
+
+            # 3) Single-output (probs,) falls back to compute_spatial_saliency
+            s2_single = MagicMock()
+            s2_single.get_inputs.return_value = [MagicMock(name="input")]
+            s2_single.get_inputs.return_value[0].name = "input"
+            s2_single.run.return_value = [np.array([[0.80, 0.10, 0.05, 0.05]], dtype=np.float32)]
+
+            out_single = tmp_path / "single.png"
+            with (
+                patch("onnxruntime.InferenceSession", side_effect=[_make_s1_session(), s2_single]),
+                patch(
+                    "backend.app.ml.pipeline.compute_spatial_saliency",
+                    return_value=np.zeros((14, 14), dtype=np.float32),
+                ) as mock_saliency,
+            ):
+                res_single = classify_street_image(street_bytes, gradcam_out_path=out_single, weights_dir=weights_dir)
+
+            self.assertTrue(res_single.is_valid)
+            self.assertEqual(res_single.model_mode, "cbam_onnx")
+            mock_saliency.assert_called_once()
+            self.assertTrue(out_single.exists())
+
     def test_train_script_imports_and_scans_taxonomy_without_tf(self) -> None:
         from backend.scripts.train_cbam_resnet50 import collect_samples
 
