@@ -86,3 +86,24 @@ export async function submitIncident({ imageFile, lat, lon, timestamp, notes, si
   });
   return parseJsonResponse(response);
 }
+
+/**
+ * Fetch backend liveness and active ML inference mode.
+ * @param {{ signal?: AbortSignal }} options
+ */
+export async function fetchHealthStatus({ signal } = {}) {
+  const response = await fetch("/api/health", { signal });
+  return parseJsonResponse(response);
+}
+
+/**
+ * Recalculate AHP risk across all road segments using live Open-Meteo rainfall.
+ * @param {{ signal?: AbortSignal }} options
+ */
+export async function refreshLiveWeatherRisk({ signal } = {}) {
+  const response = await fetch("/api/risk/refresh-weather", {
+    method: "POST",
+    signal,
+  });
+  return parseJsonResponse(response);
+}

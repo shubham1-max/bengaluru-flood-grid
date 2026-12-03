@@ -270,4 +270,94 @@ describe("Waterlogging GIS Dashboard", () => {
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
     expect(anchorClickSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("test_health_model_mode_badge_and_live_weather_refresh", async () => {
+    const fetchMock = vi.fn((url, options = {}) => {
+      const target = String(url);
+      if (target.includes("/api/health")) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ status: "ok", model_mode: "cbam_onnx" }),
+        });
+      }
+      if (target.includes("/api/risk/refresh-weather") && options.method === "POST") {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            segments_updated: 50,
+            weather_cells_fetched: 4,
+            rain_norm_avg: 0.42,
+            source: "open_meteo",
+          }),
+        });
+      }
+      if (target.includes("/api/map/geojson")) {
+        return Promise.resolve({ ok: true, json: async () => MOCK_GEOJSON });
+      }
+      if (target.includes("/api/advisory/nearby")) {
+        return Promise.resolve({ ok: true, json: async () => MOCK_ADVISORY });
+      }
+      if (target.includes("/api/municipal/hotspots")) {
+        return Promise.resolve({ ok: true, json: async () => ({ hotspots: MOCK_HOTSPOTS, total: 2 }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    const badge = await screen.findByTestId("model-mode-badge");
+    expect(badge).toHaveTextContent("ML: CBAM-ResNet50 ONNX");
+
+    const refreshWeatherBtn = screen.getByRole("button", { name: /Refresh Live Weather Risk/i });
+    fireEvent.click(refreshWeatherBtn);
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, opts]) =>
+            String(url).includes("/api/risk/refresh-weather") && opts?.method === "POST"
+        )
+      ).toBe(true);
+    });
+
+    const weatherStatus = await screen.findByTestId("weather-refresh-status");
+    expect(weatherStatus).toHaveTextContent(/Updated 50 segments/i);
+    expect(weatherStatus).toHaveTextContent(/0\.42/);
+
+    await waitFor(() => {
+      const hotspotCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes("/api/municipal/hotspots")
+      );
+      expect(hotspotCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("test_health_heuristic_fallback_badge_renders", async () => {
+    const fetchMock = vi.fn((url) => {
+      const target = String(url);
+      if (target.includes("/api/health")) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ status: "ok", model_mode: "heuristic_fallback" }),
+        });
+      }
+      if (target.includes("/api/map/geojson")) {
+        return Promise.resolve({ ok: true, json: async () => MOCK_GEOJSON });
+      }
+      if (target.includes("/api/advisory/nearby")) {
+        return Promise.resolve({ ok: true, json: async () => MOCK_ADVISORY });
+      }
+      if (target.includes("/api/municipal/hotspots")) {
+        return Promise.resolve({ ok: true, json: async () => ({ hotspots: MOCK_HOTSPOTS, total: 2 }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    const badge = await screen.findByTestId("model-mode-badge");
+    expect(badge).toHaveTextContent("ML: Heuristic Fallback");
+  });
 });

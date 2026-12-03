@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Camera, Clock, Filter, RefreshCw } from "lucide-react";
 import {
+  AlertTriangle,
+  Camera,
+  Clock,
+  Cpu,
+  Filter,
+  RefreshCw,
+  SlidersHorizontal,
+} from "lucide-react";
+import {
+  fetchHealthStatus,
   fetchMapGeojson,
   fetchMunicipalHotspots,
   fetchNearbyAdvisory,
+  refreshLiveWeatherRisk,
 } from "./api/client";
 import FloodMap from "./components/FloodMap";
 import ReportModal from "./components/ReportModal";
@@ -32,6 +42,24 @@ function isAbortError(err) {
   return err?.name === "AbortError";
 }
 
+const MODEL_MODE_META = {
+  cbam_onnx: {
+    label: "ML: CBAM-ResNet50 ONNX",
+    variant: "onnx",
+    Icon: Cpu,
+  },
+  cbam_resnet50: {
+    label: "ML: CBAM-ResNet50 Keras",
+    variant: "onnx",
+    Icon: Cpu,
+  },
+  heuristic_fallback: {
+    label: "ML: Heuristic Fallback",
+    variant: "fallback",
+    Icon: SlidersHorizontal,
+  },
+};
+
 export default function App() {
   const [hours, setHours] = useState(24);
   const [severity, setSeverity] = useState("all");
@@ -51,6 +79,11 @@ export default function App() {
   const [hotspots, setHotspots] = useState([]);
   const [hotspotsLoading, setHotspotsLoading] = useState(true);
   const [hotspotsError, setHotspotsError] = useState("");
+
+  const [modelMode, setModelMode] = useState(null);
+  const [weatherRefreshing, setWeatherRefreshing] = useState(false);
+  const [weatherStatus, setWeatherStatus] = useState(null);
+  const [weatherError, setWeatherError] = useState("");
 
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState(null);
@@ -88,8 +121,12 @@ export default function App() {
       .then((data) => ({ ok: true, data }))
       .catch((err) => ({ ok: false, err }));
 
-    Promise.all([safeMap, safeAdvisory, safeHotspots]).then(
-      ([mapRes, advRes, hotRes]) => {
+    const safeHealth = fetchHealthStatus({ signal })
+      .then((data) => ({ ok: true, data }))
+      .catch((err) => ({ ok: false, err }));
+
+    Promise.all([safeMap, safeAdvisory, safeHotspots, safeHealth]).then(
+      ([mapRes, advRes, hotRes, healthRes]) => {
         if (signal.aborted) {
           return;
         }
@@ -116,6 +153,14 @@ export default function App() {
           setHotspotsError(hotRes.err?.message || "Unable to load municipal queue.");
         }
         setHotspotsLoading(false);
+
+        if (
+          healthRes.ok &&
+          typeof healthRes.data?.model_mode === "string" &&
+          healthRes.data.model_mode
+        ) {
+          setModelMode(healthRes.data.model_mode);
+        }
       }
     );
 
@@ -274,6 +319,9 @@ export default function App() {
   const handleIncidentSubmitted = useCallback(
     (result) => {
       if (result) {
+        if (typeof result.model_mode === "string" && result.model_mode) {
+          setModelMode(result.model_mode);
+        }
         setSubmissionNotice(
           `Incident #${result.incident_id} recorded (${result.severity_class}, AHP Risk ${result.risk_level} at R=${Number(
             result.risk_score ?? 0
@@ -284,6 +332,27 @@ export default function App() {
     },
     [refreshAllData, hours, severity, commuterCoords]
   );
+
+  const handleRefreshWeatherRisk = useCallback(async () => {
+    setWeatherRefreshing(true);
+    setWeatherError("");
+    try {
+      const res = await refreshLiveWeatherRisk();
+      setWeatherStatus({
+        segmentsUpdated: Number(res?.segments_updated ?? 0),
+        weatherCellsFetched: Number(res?.weather_cells_fetched ?? 0),
+        rainNormAvg: Number(res?.rain_norm_avg ?? 0),
+        source: String(res?.source || "open_meteo"),
+      });
+      await refreshAllData(hours, severity, commuterCoords);
+    } catch (err) {
+      setWeatherError(err?.message || "Unable to refresh live weather risk.");
+    } finally {
+      setWeatherRefreshing(false);
+    }
+  }, [refreshAllData, hours, severity, commuterCoords]);
+
+  const modelMeta = modelMode ? MODEL_MODE_META[modelMode] || null : null;
 
   const severeSegmentCount = useMemo(() => {
     const features = geojsonData?.road_segments?.features ?? [];
@@ -308,6 +377,15 @@ export default function App() {
 
         <div className="header-actions">
           <div className="telemetry-summary" aria-label="Live telemetry summary">
+            {modelMeta ? (
+              <span
+                className={`model-mode-badge model-mode-badge--${modelMeta.variant}`}
+                data-testid="model-mode-badge"
+              >
+                <modelMeta.Icon size={14} aria-hidden="true" />
+                <span>{modelMeta.label}</span>
+              </span>
+            ) : null}
             <span className="summary-stat">
               <strong>{incidentCount}</strong> active incidents
             </span>
@@ -439,6 +517,10 @@ export default function App() {
             error={hotspotsError}
             geojsonData={geojsonData}
             onSelectSegment={(segmentId) => setSelectedSegmentId(segmentId)}
+            onRefreshWeather={handleRefreshWeatherRisk}
+            weatherRefreshing={weatherRefreshing}
+            weatherStatus={weatherStatus}
+            weatherError={weatherError}
           />
         </aside>
       </main>

@@ -1,4 +1,4 @@
-import { Download, FileJson, Layers } from "lucide-react";
+import { CloudRain, Download, FileJson, Layers } from "lucide-react";
 
 const RISK_BADGE_MAP = {
   Low: { label: "Low", bg: "#F0FDF4", border: "#86EFAC", color: "#166534" },
@@ -17,6 +17,10 @@ export default function MunicipalPanel({
   error = null,
   geojsonData = null,
   onSelectSegment,
+  onRefreshWeather = null,
+  weatherRefreshing = false,
+  weatherStatus = null,
+  weatherError = "",
 }) {
   const handleGeoJsonExport = () => {
     if (!geojsonData) return;
@@ -66,6 +70,32 @@ export default function MunicipalPanel({
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+          {typeof onRefreshWeather === "function" ? (
+            <button
+              type="button"
+              onClick={onRefreshWeather}
+              disabled={weatherRefreshing}
+              aria-busy={weatherRefreshing}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                minHeight: "40px",
+                padding: "8px 12px",
+                borderRadius: "8px",
+                border: "1px solid #0F4C81",
+                backgroundColor: "#0F4C81",
+                color: "#FFFFFF",
+                fontWeight: 600,
+                fontSize: "0.84rem",
+                cursor: weatherRefreshing ? "not-allowed" : "pointer",
+              }}
+            >
+              <CloudRain size={15} aria-hidden="true" />
+              <span>{weatherRefreshing ? "Refreshing Weather..." : "Refresh Live Weather Risk"}</span>
+            </button>
+          ) : null}
+
           <a
             href="/api/municipal/hotspots?format=csv"
             download="bengaluru_waterlogging_hotspots.csv"
@@ -113,6 +143,55 @@ export default function MunicipalPanel({
           </button>
         </div>
       </div>
+
+      {weatherError ? (
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "10px 12px",
+            marginBottom: "12px",
+            borderRadius: "8px",
+            backgroundColor: "#FEF2F2",
+            border: "1px solid #FCA5A5",
+            color: "#991B1B",
+            fontSize: "0.84rem",
+            fontWeight: 600,
+          }}
+        >
+          <CloudRain size={15} aria-hidden="true" />
+          <span>Weather risk refresh failed: {weatherError}</span>
+        </div>
+      ) : null}
+
+      {!weatherError && weatherStatus ? (
+        <div
+          role="status"
+          data-testid="weather-refresh-status"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "10px 12px",
+            marginBottom: "12px",
+            borderRadius: "8px",
+            backgroundColor: "#F0FDF4",
+            border: "1px solid #86EFAC",
+            color: "#166534",
+            fontSize: "0.84rem",
+            fontWeight: 600,
+          }}
+        >
+          <CloudRain size={15} aria-hidden="true" />
+          <span>
+            Updated {weatherStatus.segmentsUpdated} segments · Avg rain norm{" "}
+            {Number(weatherStatus.rainNormAvg ?? 0).toFixed(2)} (
+            {weatherStatus.weatherCellsFetched} grid cells, {weatherStatus.source})
+          </span>
+        </div>
+      ) : null}
 
       {loading ? (
         <div
