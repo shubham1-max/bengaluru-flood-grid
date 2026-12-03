@@ -4,8 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+
 
 _CUSTOM_OBJECTS: dict[str, Any] | None = None
+
+
+def get_caffe_preprocess_weights() -> tuple[np.ndarray, np.ndarray]:
+    """Return Conv2D (1,1,3,3) kernel and (3,) bias converting [0, 1] RGB to Caffe BGR."""
+    kernel = np.zeros((1, 1, 3, 3), dtype=np.float32)
+    kernel[0, 0, 2, 0] = 255.0
+    kernel[0, 0, 1, 1] = 255.0
+    kernel[0, 0, 0, 2] = 255.0
+    bias = np.array([-103.939, -116.779, -123.68], dtype=np.float32)
+    return kernel, bias
 
 
 def get_custom_objects() -> dict[str, Any]:
@@ -16,7 +28,7 @@ def get_custom_objects() -> dict[str, Any]:
 
     import tensorflow as tf
 
-    @tf.keras.saving.register_keras_serializable(package="waterlogging")
+    @tf.keras.utils.register_keras_serializable(package="waterlogging")
     class ChannelMeanMaxPool(tf.keras.layers.Layer):
         """Compute channel-wise mean and max maps for CBAM Spatial Attention without Lambda layers."""
 
@@ -100,19 +112,20 @@ def build_cbam_resnet50(
     import tensorflow as tf
 
     inputs = tf.keras.Input(shape=input_shape, name="input")
-    x = tf.keras.layers.Normalization(
-        mean=[0.485, 0.456, 0.406],
-        variance=[0.229**2, 0.224**2, 0.225**2],
-        name="imagenet_norm",
-    )(inputs)
+    preproc = tf.keras.layers.Conv2D(
+        3, 1, use_bias=True, trainable=False, name="resnet50_caffe_preprocess"
+    )
+    x = preproc(inputs)
+    preproc.set_weights(list(get_caffe_preprocess_weights()))
     backbone = tf.keras.applications.ResNet50(
         include_top=False,
         weights=weights,
-        input_tensor=x,
+        input_shape=input_shape,
     )
     backbone.trainable = False
 
-    refined = _attach_cbam_block(backbone.output, ratio=8)
+    features = backbone(x)
+    refined = _attach_cbam_block(features, ratio=8)
     pooled = tf.keras.layers.GlobalAveragePooling2D(name="stage2_gap")(refined)
     pooled = tf.keras.layers.Dropout(0.3, name="stage2_dropout")(pooled)
     outputs = tf.keras.layers.Dense(num_classes, activation="softmax", name="severity_probs")(pooled)

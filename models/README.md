@@ -47,7 +47,7 @@ $$S_{\text{vis}} = 0.00 \cdot P_0 + 0.33 \cdot P_1 + 0.67 \cdot P_2 + 1.00 \cdot
 
 ### Input Tensor Contract (Both `.keras` and `.onnx`)
 - **Shape:** `(batch, 224, 224, 3)` (NHWC, RGB channel order)
-- **Dtype & Range:** `float32` scaled to `[0.0, 1.0]` (`pixel_uint8 / 255.0`). Backbone-specific normalization (`[-1, 1]` for Stage-1 MobileNetV2; ImageNet mean/std for Stage-2 ResNet50) is embedded inside each exported model graph.
+- **Dtype & Range:** `float32` scaled to `[0.0, 1.0]` (`pixel_uint8 / 255.0`). Backbone-specific preprocessing (`[-1, 1]` for Stage-1 MobileNetV2; Caffe `[0, 255]` RGB→BGR + `[-103.939, -116.779, -123.68]` mean subtraction via `resnet50_caffe_preprocess` for Stage-2 ResNet50) is embedded inside each exported model graph.
 
 ---
 

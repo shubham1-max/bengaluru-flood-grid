@@ -12,7 +12,14 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 from PIL import Image, ImageDraw
 
+from backend.app.config import get_settings
+
 HAS_TF = importlib.util.find_spec("tensorflow") is not None
+_DEFAULT_WEIGHTS_DIR = get_settings().weights_dir
+HAS_REAL_ONNX_WEIGHTS = (
+    (_DEFAULT_WEIGHTS_DIR / "stage1_relevance.onnx").exists()
+    and (_DEFAULT_WEIGHTS_DIR / "stage2_cbam_resnet50.onnx").exists()
+)
 
 
 def _make_jpeg_bytes(arr: np.ndarray) -> bytes:
@@ -66,6 +73,28 @@ class TestDlSeverityPipeline(unittest.TestCase):
         ok_tiny, reason_tiny = validate_upload(tiny_bytes)
         self.assertFalse(ok_tiny)
         self.assertTrue(len(reason_tiny) > 0)
+
+    def test_caffe_preprocess_weights_rgb_to_bgr_contract(self) -> None:
+        from backend.app.ml.cbam_resnet50 import get_caffe_preprocess_weights
+
+        kernel, bias = get_caffe_preprocess_weights()
+        self.assertEqual(kernel.shape, (1, 1, 3, 3))
+        self.assertEqual(bias.shape, (3,))
+        self.assertEqual(kernel.dtype, np.float32)
+        self.assertEqual(bias.dtype, np.float32)
+
+        pure_red = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        pure_blue = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        np.testing.assert_allclose(
+            pure_red @ kernel[0, 0] + bias,
+            np.array([-103.939, -116.779, 255.0 - 123.68], dtype=np.float32),
+            atol=1e-5,
+        )
+        np.testing.assert_allclose(
+            pure_blue @ kernel[0, 0] + bias,
+            np.array([255.0 - 103.939, -116.779, -123.68], dtype=np.float32),
+            atol=1e-5,
+        )
 
     @unittest.skipUnless(HAS_TF, "tensorflow not installed")
     def test_cbam_resnet50_model_shapes_and_focal_loss(self) -> None:
@@ -207,6 +236,45 @@ class TestDlSeverityPipeline(unittest.TestCase):
             stage1, stage2 = collect_samples(root)
             self.assertEqual(len(stage1), 3)
             self.assertEqual(len(stage2), 2)
+
+    @unittest.skipUnless(HAS_REAL_ONNX_WEIGHTS, "ONNX weights not present")
+    def test_real_onnx_weights_end_to_end_when_present(self) -> None:
+        from backend.app.ml.pipeline import classify_street_image
+
+        weights_dir = get_settings().weights_dir
+        street_bytes = _make_synthetic_street_jpeg(flooded=True)
+        solid_bytes = _make_jpeg_bytes(np.full((128, 128, 3), 120, dtype=np.uint8))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            gradcam_out = tmp_path / "gradcam" / "real_onnx.jpg"
+            result = classify_street_image(
+                street_bytes,
+                gradcam_out_path=gradcam_out,
+                weights_dir=weights_dir,
+            )
+
+            self.assertTrue(result.is_valid)
+            self.assertIsNone(result.rejection_reason)
+            self.assertEqual(result.model_mode, "cbam_onnx")
+            self.assertIn(result.severity_class, {"L0", "L1", "L2", "L3"})
+            self.assertEqual(set(result.class_probs.keys()), {"L0", "L1", "L2", "L3"})
+            self.assertAlmostEqual(sum(result.class_probs.values()), 1.0, places=2)
+            self.assertGreaterEqual(result.visual_score, 0.0)
+            self.assertLessEqual(result.visual_score, 1.0)
+            self.assertTrue(gradcam_out.exists())
+            self.assertEqual(Path(result.gradcam_path), gradcam_out)
+
+            rejected_out = tmp_path / "gradcam" / "rejected.jpg"
+            rejected = classify_street_image(
+                solid_bytes,
+                gradcam_out_path=rejected_out,
+                weights_dir=weights_dir,
+            )
+            self.assertFalse(rejected.is_valid)
+            self.assertIsNotNone(rejected.rejection_reason)
+            self.assertEqual(rejected.gradcam_path, "")
+            self.assertFalse(rejected_out.exists())
 
 
 if __name__ == "__main__":

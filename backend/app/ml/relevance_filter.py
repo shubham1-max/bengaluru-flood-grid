@@ -76,7 +76,7 @@ def validate_upload(
     if keras_path.exists() and importlib.util.find_spec("tensorflow") is not None:
         import tensorflow as tf  # Lazy import so Python 3.14 without TF runs cleanly
 
-        model = tf.keras.models.load_model(keras_path)
+        model = tf.keras.models.load_model(keras_path, compile=False)
         img_batch = preprocess_for_model(rgb_array)
         preds = model.predict(img_batch, verbose=0)
         prob_valid = float(np.squeeze(preds))

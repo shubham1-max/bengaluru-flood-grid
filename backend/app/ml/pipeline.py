@@ -123,7 +123,7 @@ def classify_street_image(
     elif keras_path.exists() and importlib.util.find_spec("tensorflow") is not None:
         import tensorflow as tf  # Lazy import so Python 3.14 without TF runs cleanly
 
-        model = tf.keras.models.load_model(keras_path, custom_objects=get_custom_objects())
+        model = tf.keras.models.load_model(keras_path, custom_objects=get_custom_objects(), compile=False)
         img_batch = preprocess_for_model(rgb_array)
         heatmap, _, raw_probs = compute_keras_gradcam(
             model,

@@ -16,7 +16,7 @@ frontend/dist/
 !.env.example
 
 # Local runtime artifacts (keep structure, ignore generated data)
-data/*.db
+data/*.db*
 data/*.sqlite
 data/*.gpkg
 data/uploads/
@@ -24,3 +24,5 @@ data/gradcam/
 models/weights/*.h5
 models/weights/*.keras
 models/weights/*.pt
+models/weights/*.onnx
+models/weights/model_metadata.json
