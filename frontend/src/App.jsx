@@ -4,9 +4,13 @@ import {
   Camera,
   Clock,
   Cpu,
+  Droplets,
   Filter,
+  MapPin,
+  PanelLeft,
   RefreshCw,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import {
   fetchHealthStatus,
@@ -15,12 +19,14 @@ import {
   fetchNearbyAdvisory,
   refreshLiveWeatherRisk,
 } from "./api/client";
-import FloodMap from "./components/FloodMap";
+import FloodMap, { LOCALITIES } from "./components/FloodMap";
 import ReportModal from "./components/ReportModal";
 import GradCamModal from "./components/GradCamModal";
 import CommuterAdvisory from "./components/CommuterAdvisory";
 import MunicipalPanel from "./components/MunicipalPanel";
-import "./App.css";
+import Button from "./components/ui/Button";
+import Badge from "./components/ui/Badge";
+import Drawer from "./components/ui/Drawer";
 
 const DEFAULT_COORDS = { lat: 12.9592, lon: 77.5738 };
 
@@ -88,6 +94,13 @@ export default function App() {
   const [selectedIncident, setSelectedIncident] = useState(null);
   const [selectedSegmentId, setSelectedSegmentId] = useState(null);
 
+  const [preset, setPreset] = useState("liberty");
+  const [locality, setLocality] = useState("overview");
+  const [drawerOpen, setDrawerOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
+  );
+  const [activeTab, setActiveTab] = useState("advisory");
+
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [pickLocationMode, setPickLocationMode] = useState(false);
   const [pickedCoords, setPickedCoords] = useState(DEFAULT_COORDS);
@@ -95,6 +108,36 @@ export default function App() {
 
   const hasUserFilteredRef = useRef(false);
   const filterAbortRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+    const mql = window.matchMedia("(min-width: 1024px)");
+    const handleViewportChange = (event) => {
+      setDrawerOpen(Boolean(event.matches));
+    };
+    mql.addEventListener?.("change", handleViewportChange);
+    return () => mql.removeEventListener?.("change", handleViewportChange);
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      if (selectedIncident || isReportOpen) {
+        return;
+      }
+      if (pickLocationMode) {
+        setPickLocationMode(false);
+        return;
+      }
+      setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectedIncident, isReportOpen, pickLocationMode]);
 
   // Initial parallel fetch for map GeoJSON, commuter advisory, and BBMP hotspots.
   useEffect(() => {
@@ -305,6 +348,16 @@ export default function App() {
     setSeverity(event.target.value);
   };
 
+  const handleLocalityChange = useCallback(
+    (nextLocality) => {
+      const resolvedKey = LOCALITIES[nextLocality] ? nextLocality : "overview";
+      const loc = LOCALITIES[resolvedKey];
+      setLocality(resolvedKey);
+      handleRefreshAdvisoryLocation({ lat: loc.lat, lon: loc.lng });
+    },
+    [handleRefreshAdvisoryLocation]
+  );
+
   const handleMapPickCoords = useCallback(
     (coords) => {
       setPickedCoords(coords);
@@ -359,120 +412,145 @@ export default function App() {
     return features.filter((f) => f?.properties?.risk_level === "Severe / High").length;
   }, [geojsonData]);
 
-  const incidentCount = geojsonData?.incidents?.features?.length ?? 0;
+  const incidentFeatures = geojsonData?.incidents?.features ?? [];
+  const incidentCount = incidentFeatures.length;
+  const isDarkHud = preset === "satellite";
+
+  const handleDrawerClose = useCallback(() => {
+    if (selectedIncident || isReportOpen) {
+      return;
+    }
+    setDrawerOpen(false);
+  }, [selectedIncident, isReportOpen]);
 
   return (
-    <div className="app-shell">
+    <div className="relative h-screen w-screen overflow-hidden bg-[#F8FAFC] text-slate-900">
       <a href="#main-content" className="skip-link">
         Skip to map and telemetry
       </a>
 
-      <header className="app-header">
-        <div className="brand-block">
-          <h1>Bengaluru Waterlogging GIS</h1>
-          <p className="brand-subtitle">
-            Crowdsourced Flood Severity &amp; Saaty AHP Road Risk Telemetry
-          </p>
-        </div>
-
-        <div className="header-actions">
-          <div className="telemetry-summary" aria-label="Live telemetry summary">
-            {modelMeta ? (
-              <span
-                className={`model-mode-badge model-mode-badge--${modelMeta.variant}`}
-                data-testid="model-mode-badge"
-              >
-                <modelMeta.Icon size={14} aria-hidden="true" />
-                <span>{modelMeta.label}</span>
+      <header
+        className={`fixed inset-x-3 top-3 z-20 rounded-xl border px-3 py-2 shadow-lg transition-colors lg:inset-x-4 ${
+          isDarkHud
+            ? "border-slate-700 bg-slate-950/92 text-slate-100"
+            : "border-slate-300 bg-white/95 text-slate-900"
+        }`}
+      >
+        <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0F4C81] text-white">
+                <Droplets size={16} aria-hidden="true" />
               </span>
-            ) : null}
-            <span className="summary-stat">
-              <strong>{incidentCount}</strong> active incidents
-            </span>
-            <span className="summary-stat summary-stat--severe">
-              <strong>{severeSegmentCount}</strong> severe road segments
-            </span>
-          </div>
-
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => refreshAllData(hours, severity, commuterCoords)}
-          >
-            <RefreshCw size={16} aria-hidden="true" />
-            Refresh
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setPickLocationMode(false);
-              setIsReportOpen(true);
-            }}
-          >
-            <Camera size={16} aria-hidden="true" />
-            Report Waterlogging
-          </button>
-        </div>
-      </header>
-
-      <div className="advisory-bar-container">
-        <CommuterAdvisory
-          advisory={advisory}
-          loading={advisoryLoading}
-          error={advisoryError}
-          coords={commuterCoords}
-          onRefreshLocation={handleRefreshAdvisoryLocation}
-        />
-      </div>
-
-      {submissionNotice ? (
-        <div className="submission-notice" role="status">
-          <span>{submissionNotice}</span>
-          <button
-            type="button"
-            className="notice-dismiss-btn"
-            onClick={() => setSubmissionNotice("")}
-          >
-            Dismiss
-          </button>
-        </div>
-      ) : null}
-
-      <main id="main-content" className="dashboard-workspace">
-        <div className="map-column">
-          <section className="filter-toolbar" aria-label="Map telemetry filters">
-            <div className="filter-group">
-              <span className="filter-label">
-                <Clock size={15} aria-hidden="true" />
-                Timeframe
-              </span>
-              <div className="timeframe-pills" role="group" aria-label="Timeframe filter">
-                {TIMEFRAME_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    className={`timeframe-btn ${hours === opt.value ? "is-active" : ""}`}
-                    aria-pressed={hours === opt.value}
-                    onClick={() => handleTimeframeSelect(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="min-w-0">
+                <h1
+                  className={`m-0 truncate text-sm font-bold tracking-tight sm:text-base ${
+                    isDarkHud ? "text-slate-100" : "text-slate-900"
+                  }`}
+                >
+                  Bengaluru Waterlogging GIS
+                </h1>
+                <p
+                  className={`m-0 hidden text-[11px] xl:block ${
+                    isDarkHud ? "text-slate-300" : "text-slate-700"
+                  }`}
+                >
+                  Crowdsourced Flood Severity &amp; Saaty AHP Road Risk Telemetry
+                </p>
               </div>
             </div>
 
-            <div className="filter-group">
-              <label htmlFor="severity-filter" className="filter-label">
-                <Filter size={15} aria-hidden="true" />
-                Severity
+            <div
+              className={`flex flex-wrap items-center gap-2 text-xs tabular-nums ${
+                isDarkHud ? "text-slate-300" : "text-slate-700"
+              }`}
+              aria-label="Live telemetry summary"
+            >
+              {modelMeta ? (
+                <Badge variant={modelMeta.variant} data-testid="model-mode-badge">
+                  <modelMeta.Icon size={13} aria-hidden="true" />
+                  <span>{modelMeta.label}</span>
+                </Badge>
+              ) : null}
+              <span>
+                <strong className={isDarkHud ? "text-white" : "text-slate-900"}>
+                  {incidentCount}
+                </strong>{" "}
+                active incidents
+              </span>
+              <span className="text-slate-400" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                <strong className={severeSegmentCount > 0 ? "text-[#DC2626]" : ""}>
+                  {severeSegmentCount}
+                </strong>{" "}
+                severe road segments
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5" aria-label="Map telemetry filters">
+              <span
+                className={`hidden items-center gap-1 text-xs font-semibold sm:inline-flex ${
+                  isDarkHud ? "text-slate-300" : "text-slate-700"
+                }`}
+              >
+                <Clock size={14} aria-hidden="true" />
+                <span>Timeframe</span>
+              </span>
+              <div
+                className={`inline-flex overflow-hidden rounded-md border ${
+                  isDarkHud ? "border-slate-700 bg-slate-900" : "border-slate-300 bg-white"
+                }`}
+                role="group"
+                aria-label="Timeframe filter"
+              >
+                {TIMEFRAME_OPTIONS.map((opt) => {
+                  const isActive = hours === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => handleTimeframeSelect(opt.value)}
+                      className={`min-h-[44px] min-w-[44px] lg:min-h-8 lg:min-w-10 cursor-pointer border-r px-2.5 text-xs font-semibold transition-colors last:border-r-0 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-inset ${
+                        isDarkHud ? "border-slate-700" : "border-slate-200"
+                      } ${
+                        isActive
+                          ? "bg-[#0F4C81] text-white"
+                          : isDarkHud
+                            ? "bg-slate-900 text-slate-100 hover:bg-slate-800"
+                            : "bg-white text-slate-900 hover:bg-slate-100"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="severity-filter"
+                className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                  isDarkHud ? "text-slate-300" : "text-slate-700"
+                }`}
+              >
+                <Filter size={14} aria-hidden="true" />
+                <span className="sr-only sm:not-sr-only">Severity</span>
               </label>
               <select
                 id="severity-filter"
-                className="severity-select"
                 value={severity}
                 onChange={handleSeverityChange}
+                className={`min-h-[44px] lg:min-h-8 max-w-[155px] rounded-md border px-2 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] ${
+                  isDarkHud
+                    ? "border-slate-700 bg-slate-900 text-slate-100"
+                    : "border-slate-300 bg-white text-slate-900"
+                }`}
               >
                 {SEVERITY_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -481,48 +559,278 @@ export default function App() {
                 ))}
               </select>
             </div>
-          </section>
 
-          {mapError ? (
-            <div className="panel-error-banner" role="alert">
-              <AlertTriangle size={16} aria-hidden="true" />
-              <span>{mapError}</span>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => refreshAllData(hours, severity, commuterCoords)}
-              >
-                Retry
-              </button>
-            </div>
-          ) : null}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              aria-expanded={drawerOpen}
+              aria-controls="telemetry-drawer"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              className="min-h-[44px] lg:min-h-8"
+            >
+              <PanelLeft size={14} aria-hidden="true" />
+              <span>Advisory &amp; BBMP</span>
+              {severeSegmentCount > 0 ? (
+                <Badge variant="severe" shape="full" data-testid="drawer-severe-count">
+                  {severeSegmentCount}
+                </Badge>
+              ) : null}
+            </Button>
 
-          <FloodMap
-            incidents={geojsonData?.incidents}
-            roadSegments={geojsonData?.road_segments}
-            onSelectIncident={setSelectedIncident}
-            selectedSegmentId={selectedSegmentId}
-            onSelectSegment={setSelectedSegmentId}
-            pickLocationMode={pickLocationMode}
-            pickedCoords={pickedCoords}
-            onPickCoords={handleMapPickCoords}
-            loading={mapLoading}
-          />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              aria-label="Refresh telemetry"
+              onClick={() => refreshAllData(hours, severity, commuterCoords)}
+              className="min-h-[44px] min-w-[44px] lg:min-h-8"
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">Refresh</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setPickLocationMode(false);
+                setIsReportOpen(true);
+              }}
+              className="min-h-[44px] lg:min-h-8"
+            >
+              <Camera size={14} aria-hidden="true" />
+              <span>Report Waterlogging</span>
+            </Button>
+          </div>
         </div>
+      </header>
 
-        <aside className="municipal-column" aria-label="BBMP Municipal Dispatch Queue">
-          <MunicipalPanel
-            hotspots={hotspots}
-            loading={hotspotsLoading}
-            error={hotspotsError}
-            geojsonData={geojsonData}
-            onSelectSegment={(segmentId) => setSelectedSegmentId(segmentId)}
-            onRefreshWeather={handleRefreshWeatherRisk}
-            weatherRefreshing={weatherRefreshing}
-            weatherStatus={weatherStatus}
-            weatherError={weatherError}
-          />
-        </aside>
+      {submissionNotice ? (
+        <div
+          className="fixed left-1/2 top-28 z-30 flex w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-[#15803D] bg-[#F0FDF4] px-3.5 py-2.5 text-xs font-medium text-slate-900 shadow-lg lg:top-auto lg:bottom-6"
+          role="status"
+        >
+          <span className="tabular-nums">{submissionNotice}</span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setSubmissionNotice("")}
+            aria-label="Dismiss notice"
+          >
+            <X size={14} aria-hidden="true" />
+            <span>Dismiss</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {mapError ? (
+        <div
+          className="fixed left-1/2 top-36 z-30 flex w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-[#B91C1C] bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#B91C1C] shadow-lg sm:top-28"
+          role="alert"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={16} aria-hidden="true" className="shrink-0" />
+            <span>{mapError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => refreshAllData(hours, severity, commuterCoords)}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
+      <main id="main-content" className="relative h-full w-full">
+        <FloodMap
+          incidents={geojsonData?.incidents}
+          roadSegments={geojsonData?.road_segments}
+          onSelectIncident={setSelectedIncident}
+          selectedSegmentId={selectedSegmentId}
+          onSelectSegment={setSelectedSegmentId}
+          pickLocationMode={pickLocationMode}
+          pickedCoords={pickedCoords}
+          onPickCoords={handleMapPickCoords}
+          loading={mapLoading}
+          preset={preset}
+          onPresetChange={setPreset}
+          locality={locality}
+          onLocalityChange={handleLocalityChange}
+          drawerOpen={drawerOpen}
+          isReportOpen={isReportOpen}
+        />
+
+        <Drawer
+          id="telemetry-drawer"
+          open={drawerOpen}
+          onClose={handleDrawerClose}
+          title="Bengaluru Flood Telemetry"
+          subtitle="500 m commuter proximity & BBMP dispatch"
+          closeLabel="Close telemetry drawer"
+          aria-label="Commuter Advisory and BBMP Dispatch Drawer"
+          bodyClassName="overscroll-contain space-y-3"
+        >
+          <div
+            className="grid grid-cols-2 gap-1 rounded-lg border border-slate-300 bg-[#F1F5F9] p-1"
+            role="tablist"
+            aria-label="Telemetry drawer tabs"
+          >
+            <button
+              id="tab-advisory"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "advisory"}
+              aria-controls="panel-advisory"
+              onClick={() => setActiveTab("advisory")}
+              className={`min-h-[44px] lg:min-h-9 cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] ${
+                activeTab === "advisory"
+                  ? "bg-[#0F4C81] text-white shadow-xs"
+                  : "bg-transparent text-slate-800 hover:bg-white/80"
+              }`}
+            >
+              Advisory &amp; Incidents
+            </button>
+            <button
+              id="tab-bbmp"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "bbmp"}
+              aria-controls="panel-bbmp"
+              onClick={() => setActiveTab("bbmp")}
+              className={`min-h-[44px] lg:min-h-9 cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] ${
+                activeTab === "bbmp"
+                  ? "bg-[#0F4C81] text-white shadow-xs"
+                  : "bg-transparent text-slate-800 hover:bg-white/80"
+              }`}
+            >
+              BBMP Dispatch
+            </button>
+          </div>
+
+          <div
+            id="panel-advisory"
+            role="tabpanel"
+            aria-labelledby="tab-advisory"
+            hidden={activeTab !== "advisory"}
+            aria-hidden={activeTab !== "advisory"}
+            className="space-y-3"
+          >
+            <CommuterAdvisory
+              advisory={advisory}
+              loading={advisoryLoading}
+              error={advisoryError}
+              coords={commuterCoords}
+              onRefreshLocation={handleRefreshAdvisoryLocation}
+            />
+
+            <section
+              className="rounded-xl border border-slate-300 bg-white p-3.5 text-slate-900"
+              aria-label="Visible incidents quick inspector"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                  <MapPin size={15} aria-hidden="true" className="text-[#0F4C81]" />
+                  <span>Inspect Incident Grad-CAM &amp; AHP Score</span>
+                </div>
+                <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                  {incidentFeatures.length} visible
+                </span>
+              </div>
+
+              {incidentFeatures.length === 0 ? (
+                <p className="m-0 text-xs text-slate-700">
+                  No incidents match the selected timeframe and severity filter. Try widening to
+                  24h or selecting All Severities.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {incidentFeatures.slice(0, 10).map((feature) => {
+                    const props = feature.properties ?? {};
+                    const sevClass = props.severity_class || "L0";
+                    return (
+                      <button
+                        key={props.id}
+                        type="button"
+                        onClick={() => setSelectedIncident(props)}
+                        className="inline-flex min-h-[44px] lg:min-h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-slate-900 tabular-nums transition-colors hover:border-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-1"
+                      >
+                        <Badge variant={sevClass}>{sevClass}</Badge>
+                        <span>
+                          #{props.id} · {props.risk_level} (R={Number(props.risk_score ?? 0).toFixed(2)})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section
+              className="space-y-2 rounded-xl border border-slate-300 bg-[#F1F5F9] p-3 text-xs text-slate-800 tabular-nums"
+              aria-label="Flood risk map legend"
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-bold text-slate-900">Road AHP Risk:</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-1 w-4 rounded-xs bg-[#15803D]" aria-hidden="true" />
+                  Low (&lt;0.35)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-1 w-4 rounded-xs bg-[#B45309]" aria-hidden="true" />
+                  Moderate (0.35–0.64)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-1 w-4 rounded-xs bg-[#B91C1C]" aria-hidden="true" />
+                  Severe (&ge;0.65)
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-bold text-slate-900">Incident Severity:</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full border border-white bg-[#334155]" aria-hidden="true" />
+                  L0 Dry
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full border border-white bg-[#15803D]" aria-hidden="true" />
+                  L1 Low
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full border border-white bg-[#B45309]" aria-hidden="true" />
+                  L2 Moderate
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full border border-white bg-[#B91C1C]" aria-hidden="true" />
+                  L3 Severe
+                </span>
+              </div>
+            </section>
+          </div>
+
+          <div
+            id="panel-bbmp"
+            role="tabpanel"
+            aria-labelledby="tab-bbmp"
+            hidden={activeTab !== "bbmp"}
+            aria-hidden={activeTab !== "bbmp"}
+          >
+            <MunicipalPanel
+              hotspots={hotspots}
+              loading={hotspotsLoading}
+              error={hotspotsError}
+              geojsonData={geojsonData}
+              onSelectSegment={(segmentId) => setSelectedSegmentId(segmentId)}
+              onRefreshWeather={handleRefreshWeatherRisk}
+              weatherRefreshing={weatherRefreshing}
+              weatherStatus={weatherStatus}
+              weatherError={weatherError}
+            />
+          </div>
+        </Drawer>
       </main>
 
       <ReportModal

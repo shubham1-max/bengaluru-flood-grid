@@ -1,21 +1,19 @@
 import { AlertCircle, AlertTriangle, CheckCircle2, Navigation, RefreshCw } from "lucide-react";
+import Button from "./ui/Button";
+import Badge from "./ui/Badge";
 
 function getAlertTone(alert) {
   const isSevere = alert.risk_level === "Severe / High" || alert.severity_class === "L3";
   if (isSevere) {
     return {
       tag: "SEVERE",
-      bg: "#FEF2F2",
-      border: "#FCA5A5",
-      color: "#991B1B",
+      variant: "severe",
       Icon: AlertTriangle,
     };
   }
   return {
     tag: "MODERATE",
-    bg: "#FFFBEB",
-    border: "#FCD34D",
-    color: "#92400E",
+    variant: "moderate",
     Icon: AlertCircle,
   };
 }
@@ -34,90 +32,50 @@ export default function CommuterAdvisory({
   return (
     <section
       aria-label="Commuter 500m Proximity Advisory"
-      style={{
-        backgroundColor: "#FFFFFF",
-        border: "1px solid #CBD5E1",
-        borderRadius: "10px",
-        padding: "16px",
-        color: "#0F172A",
-      }}
+      className="rounded-xl border border-slate-300 bg-white p-4 text-slate-900"
     >
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "10px",
-          marginBottom: "12px",
-        }}
-      >
-        <div>
-          <h2 style={{ margin: 0, fontSize: "1rem", fontWeight: 700, color: "#0F172A" }}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="min-w-0">
+          <h2 className="m-0 text-base font-bold text-slate-900 text-pretty">
             Commuter Proximity Advisory (500 m)
           </h2>
-          <p style={{ margin: "2px 0 0", fontSize: "0.8125rem", color: "#334155" }}>
+          <p className="mt-0.5 text-xs text-slate-700 tabular-nums">
             {coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lon)
               ? `Monitoring around ${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}`
               : "Using Bengaluru city-center reference coordinates"}
           </p>
         </div>
 
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="md"
           onClick={() => onRefreshLocation?.()}
           disabled={loading}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "6px",
-            minHeight: "44px",
-            padding: "8px 14px",
-            borderRadius: "8px",
-            border: "1px solid #0F4C81",
-            backgroundColor: loading ? "#E2E8F0" : "#0F4C81",
-            color: loading ? "#334155" : "#FFFFFF",
-            fontWeight: 600,
-            fontSize: "0.875rem",
-            cursor: loading ? "not-allowed" : "pointer",
-          }}
+          className="min-h-[44px] lg:min-h-10"
         >
           {loading ? (
-            <RefreshCw size={15} aria-hidden="true" />
+            <RefreshCw size={15} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
           ) : (
             <Navigation size={15} aria-hidden="true" />
           )}
-          <span>{loading ? "Checking GPS..." : "Use My GPS"}</span>
-        </button>
+          <span>{loading ? "Checking GPS…" : "Use My GPS"}</span>
+        </Button>
       </div>
 
       {loading ? (
         <div
           role="status"
-          style={{
-            padding: "12px",
-            borderRadius: "8px",
-            backgroundColor: "#F8FAFC",
-            border: "1px solid #CBD5E1",
-            color: "#1E293B",
-            fontSize: "0.875rem",
-          }}
+          className="rounded-lg border border-slate-300 bg-[#F8FAFC] p-3 text-sm text-slate-800"
         >
-          Checking nearby waterlogging incidents and road segments within 500 m...
+          Checking nearby waterlogging incidents and road segments within 500 m…
         </div>
       ) : null}
 
       {!loading && error ? (
         <div
           role="alert"
-          style={{
-            padding: "12px",
-            borderRadius: "8px",
-            backgroundColor: "#FEF2F2",
-            border: "1px solid #FCA5A5",
-            color: "#991B1B",
-            fontSize: "0.875rem",
-          }}
+          className="rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] p-3 text-sm text-[#991B1B]"
         >
           <strong>Unable to load nearby advisory:</strong> {error}. Click &ldquo;Use My GPS&rdquo;
           to retry.
@@ -127,50 +85,31 @@ export default function CommuterAdvisory({
       {!loading && !error && hasBanner ? (
         <div
           role={isSevereBanner ? "alert" : "status"}
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "10px",
-            padding: "12px 14px",
-            borderRadius: "8px",
-            marginBottom: alerts.length > 0 ? "12px" : 0,
-            backgroundColor: isSevereBanner ? "#FEF2F2" : "#FFFBEB",
-            border: `2px solid ${isSevereBanner ? "#B91C1C" : "#B45309"}`,
-            color: isSevereBanner ? "#991B1B" : "#92400E",
-          }}
+          className={`flex items-start gap-2.5 rounded-lg border-2 px-3.5 py-3 ${
+            alerts.length > 0 ? "mb-3" : ""
+          } ${
+            isSevereBanner
+              ? "border-[#B91C1C] bg-[#FEF2F2] text-[#991B1B]"
+              : "border-[#B45309] bg-[#FFFBEB] text-[#92400E]"
+          }`}
         >
           {isSevereBanner ? (
-            <AlertTriangle size={20} aria-hidden="true" style={{ flexShrink: 0, marginTop: "2px" }} />
+            <AlertTriangle size={20} aria-hidden="true" className="mt-0.5 shrink-0" />
           ) : (
-            <AlertCircle size={20} aria-hidden="true" style={{ flexShrink: 0, marginTop: "2px" }} />
+            <AlertCircle size={20} aria-hidden="true" className="mt-0.5 shrink-0" />
           )}
-          <div>
-            <div style={{ fontWeight: 800, fontSize: "0.8125rem", letterSpacing: "0.02em" }}>
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold tracking-wide">
               {isSevereBanner ? "HIGH-CONTRAST SEVERE WARNING" : "COMMUTER ADVISORY"}
             </div>
-            <p style={{ margin: "2px 0 0", fontSize: "0.9375rem", fontWeight: 600 }}>
-              {advisory.warning_banner}
-            </p>
+            <p className="mt-0.5 text-sm font-semibold leading-snug">{advisory.warning_banner}</p>
           </div>
         </div>
       ) : null}
 
       {!loading && !error && !hasBanner && alerts.length === 0 ? (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            padding: "12px",
-            borderRadius: "8px",
-            backgroundColor: "#F0FDF4",
-            border: "1px solid #86EFAC",
-            color: "#166534",
-            fontSize: "0.875rem",
-            fontWeight: 500,
-          }}
-        >
-          <CheckCircle2 size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
+        <div className="flex items-center gap-2 rounded-lg border border-[#86EFAC] bg-[#F0FDF4] p-3 text-sm font-medium text-[#166534]">
+          <CheckCircle2 size={18} aria-hidden="true" className="shrink-0" />
           <span>
             No moderate or severe waterlogging hazards reported within 500 m. Move the map pin or
             use GPS to check another corridor.
@@ -179,15 +118,7 @@ export default function CommuterAdvisory({
       ) : null}
 
       {!loading && !error && alerts.length > 0 ? (
-        <ul
-          style={{
-            listStyle: "none",
-            margin: 0,
-            padding: 0,
-            display: "grid",
-            gap: "8px",
-          }}
-        >
+        <ul className="m-0 grid list-none gap-2 p-0">
           {alerts.map((alert) => {
             const tone = getAlertTone(alert);
             const ToneIcon = tone.Icon;
@@ -198,60 +129,29 @@ export default function CommuterAdvisory({
             return (
               <li
                 key={`${alert.type || "alert"}-${alert.id}-${alert.name}`}
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: "8px",
-                  border: "1px solid #CBD5E1",
-                  backgroundColor: "#F8FAFC",
-                }}
+                className="rounded-lg border border-slate-300 bg-[#F8FAFC] px-3 py-2.5"
               >
-                <div
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "8px",
-                    marginBottom: "4px",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "4px",
-                        padding: "2px 8px",
-                        borderRadius: "4px",
-                        backgroundColor: tone.bg,
-                        border: `1px solid ${tone.border}`,
-                        color: tone.color,
-                        fontSize: "0.75rem",
-                        fontWeight: 700,
-                      }}
-                    >
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Badge variant={tone.variant}>
                       <ToneIcon size={13} aria-hidden="true" />
                       <span>
                         {tone.tag}
                         {alert.severity_class ? ` · ${alert.severity_class}` : ""}
                       </span>
-                    </span>
-                    <strong style={{ fontSize: "0.9rem", color: "#0F172A" }}>{alert.name}</strong>
+                    </Badge>
+                    <strong className="min-w-0 break-words text-sm font-semibold text-slate-900">
+                      {alert.name}
+                    </strong>
                   </div>
 
-                  <span
-                    style={{
-                      fontSize: "0.8125rem",
-                      fontWeight: 700,
-                      color: "#0F4C81",
-                    }}
-                  >
+                  <span className="whitespace-nowrap text-xs font-bold text-[#0F4C81] tabular-nums">
                     {distanceLabel} away
                   </span>
                 </div>
 
                 {alert.vehicle_guidance ? (
-                  <p style={{ margin: 0, fontSize: "0.84rem", color: "#1E293B" }}>
+                  <p className="m-0 text-xs leading-relaxed text-slate-800">
                     {alert.vehicle_guidance}
                   </p>
                 ) : null}

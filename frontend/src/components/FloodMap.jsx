@@ -1,61 +1,90 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import L from "leaflet";
-import { Crosshair, Layers, MapPin } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Map as MapLibreMap, Popup, setWorkerUrl } from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { Compass, Crosshair, Minus, Plus } from "lucide-react";
 
-const BENGALURU_CENTER = [12.9716, 77.5946];
-const DEFAULT_ZOOM = 12;
-
-const RISK_STYLE_MAP = {
-  "Severe / High": { color: "#B91C1C", weight: 5, label: "Severe / High (R >= 0.65)" },
-  Moderate: { color: "#B45309", weight: 4.5, label: "Moderate (0.35 <= R < 0.65)" },
-  Low: { color: "#15803D", weight: 4, label: "Low (R < 0.35)" },
+export const LOCALITIES = {
+  overview:     { label: "All Bengaluru · Citywide",   lng: 77.5946, lat: 12.9716, zoom: 12.6 },
+  vidhana:      { label: "Vidhana Soudha · Palace Rd", lng: 77.5906, lat: 12.9796, zoom: 16.2 },
+  cubbon:       { label: "Cubbon Park · MG Rd",        lng: 77.5933, lat: 12.9750, zoom: 15.8 },
+  indiranagar:  { label: "Indiranagar · East",         lng: 77.6499, lat: 12.9699, zoom: 16.0 },
+  koramangala:  { label: "Koramangala · South-East",   lng: 77.6229, lat: 12.9259, zoom: 16.0 },
+  jayanagar:    { label: "Jayanagar · South",          lng: 77.5950, lat: 12.9250, zoom: 15.8 },
+  malleshwaram: { label: "Malleshwaram · North-West",  lng: 77.5643, lat: 13.0031, zoom: 15.8 },
+  hsr:          { label: "HSR Layout · South-East",    lng: 77.6400, lat: 12.9100, zoom: 15.8 },
+  whitefield:   { label: "Whitefield · East IT Hub",   lng: 77.7150, lat: 12.9700, zoom: 15.6 },
+  hebbal:       { label: "Hebbal · North Gateway",     lng: 77.5900, lat: 13.0400, zoom: 15.6 },
+  ecity:        { label: "Electronic City · South",    lng: 77.6700, lat: 12.8500, zoom: 15.6 },
 };
 
-const SEVERITY_STYLE_MAP = {
-  L3: { color: "#B91C1C", label: "L3 Severe (>30cm)" },
-  L2: { color: "#B45309", label: "L2 Moderate (15-30cm)" },
-  L1: { color: "#15803D", label: "L1 Low (<15cm)" },
-  L0: { color: "#334155", label: "L0 Dry" },
+export const SATELLITE_STYLE = {
+  version: 8,
+  name: "Bengaluru Satellite Hybrid",
+  sources: {
+    "esri-imagery": {
+      type: "raster",
+      tiles: [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      ],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: "Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics",
+    },
+    "esri-labels": {
+      type: "raster",
+      tiles: [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      ],
+      tileSize: 256,
+      maxzoom: 19,
+    },
+  },
+  layers: [
+    { id: "satellite-imagery", type: "raster", source: "esri-imagery" },
+    { id: "satellite-labels", type: "raster", source: "esri-labels" },
+  ],
 };
 
-const MAP_LEGEND_ITEMS = (
-  <div className="map-legend" aria-label="Flood risk map legend">
-    <div className="legend-group">
-      <span className="legend-heading">Road AHP Risk:</span>
-      <span className="legend-item">
-        <span className="legend-line legend-line--low" aria-hidden="true" />
-        Low (&lt;0.35)
-      </span>
-      <span className="legend-item">
-        <span className="legend-line legend-line--moderate" aria-hidden="true" />
-        Moderate (0.35-0.64)
-      </span>
-      <span className="legend-item">
-        <span className="legend-line legend-line--severe" aria-hidden="true" />
-        Severe (&ge;0.65)
-      </span>
-    </div>
-    <div className="legend-group">
-      <span className="legend-heading">Incident Severity:</span>
-      <span className="legend-item">
-        <span className="legend-dot legend-dot--l0" aria-hidden="true" />
-        L0 Dry
-      </span>
-      <span className="legend-item">
-        <span className="legend-dot legend-dot--l1" aria-hidden="true" />
-        L1 Low
-      </span>
-      <span className="legend-item">
-        <span className="legend-dot legend-dot--l2" aria-hidden="true" />
-        L2 Moderate
-      </span>
-      <span className="legend-item">
-        <span className="legend-dot legend-dot--l3" aria-hidden="true" />
-        L3 Severe
-      </span>
-    </div>
-  </div>
-);
+export const PRESETS = {
+  liberty: {
+    label: "Liberty 3D",
+    style: "https://tiles.openfreemap.org/styles/liberty",
+    dark: false,
+    isRaster: false,
+  },
+  bright: {
+    label: "Bright Street",
+    style: "https://tiles.openfreemap.org/styles/bright",
+    dark: false,
+    isRaster: false,
+  },
+  satellite: {
+    label: "Satellite",
+    style: SATELLITE_STYLE,
+    dark: true,
+    isRaster: true,
+  },
+};
+
+const EMPTY_FC = { type: "FeatureCollection", features: [] };
+
+function buildSegmentsLineWidth(selectedSegmentId) {
+  return [
+    "case",
+    ["==", ["get", "id"], selectedSegmentId || ""],
+    8,
+    [
+      "match",
+      ["get", "risk_level"],
+      "Severe / High",
+      5,
+      "Moderate",
+      4.5,
+      4,
+    ],
+  ];
+}
 
 export default function FloodMap({
   incidents,
@@ -67,24 +96,287 @@ export default function FloodMap({
   pickedCoords = null,
   onPickCoords,
   loading = false,
+  preset: controlledPreset,
+  onPresetChange,
+  locality: controlledLocality,
+  onLocalityChange,
+  drawerOpen = true,
+  isReportOpen = false,
 }) {
+  const [internalPreset, setInternalPreset] = useState("liberty");
+  const [internalLocality, setInternalLocality] = useState("overview");
+  const activePreset = controlledPreset ?? internalPreset;
+  const activeLocality = controlledLocality ?? internalLocality;
+
+  const [is3D, setIs3D] = useState(true);
+  const [mapActive, setMapActive] = useState(false);
+  const initialLoc = LOCALITIES[activeLocality] || LOCALITIES.overview;
+  const [viewState, setViewState] = useState({
+    lat: initialLoc.lat,
+    lng: initialLoc.lng,
+    zoom: initialLoc.zoom,
+  });
+
   const containerRef = useRef(null);
   const mapRef = useRef(null);
-  const segmentsLayerRef = useRef(null);
-  const incidentsLayerRef = useRef(null);
-  const pinLayerRef = useRef(null);
+  const popupRef = useRef(null);
+  const styleLoadedRef = useRef(false);
+
+  const presetRef = useRef(activePreset);
+  const prevPresetRef = useRef(activePreset);
+  const prevLocalityRef = useRef(activeLocality);
+  const is3DRef = useRef(is3D);
+
+  const roadSegmentsRef = useRef(roadSegments);
+  const incidentsRef = useRef(incidents);
+  const pickedCoordsRef = useRef(pickedCoords);
+  const pickLocationModeRef = useRef(pickLocationMode);
+  const isReportOpenRef = useRef(isReportOpen);
+  const selectedSegmentIdRef = useRef(selectedSegmentId);
+  const drawerOpenRef = useRef(drawerOpen);
 
   const onSelectIncidentRef = useRef(onSelectIncident);
   const onSelectSegmentRef = useRef(onSelectSegment);
   const onPickCoordsRef = useRef(onPickCoords);
 
-  const [leafletActive, setLeafletActive] = useState(false);
-
   useEffect(() => {
+    presetRef.current = activePreset;
+    is3DRef.current = is3D;
+    roadSegmentsRef.current = roadSegments;
+    incidentsRef.current = incidents;
+    pickedCoordsRef.current = pickedCoords;
+    pickLocationModeRef.current = pickLocationMode;
+    isReportOpenRef.current = isReportOpen;
+    selectedSegmentIdRef.current = selectedSegmentId;
+    drawerOpenRef.current = drawerOpen;
     onSelectIncidentRef.current = onSelectIncident;
     onSelectSegmentRef.current = onSelectSegment;
     onPickCoordsRef.current = onPickCoords;
   });
+
+  const ensure3DBuildings = useCallback((map) => {
+    try {
+      const presetCfg = PRESETS[presetRef.current] ?? PRESETS.liberty;
+      if (presetCfg.isRaster || map.getLayer?.("bengaluru-3d-buildings")) {
+        return;
+      }
+      const style = map.getStyle?.();
+      const sources = style?.sources;
+      if (!sources || Object.keys(sources).length === 0) {
+        return;
+      }
+      const sourceKey = sources.openmaptiles ? "openmaptiles" : Object.keys(sources)[0];
+      if (!sourceKey) {
+        return;
+      }
+      const firstSymbolId = style?.layers?.find((layer) => layer.type === "symbol")?.id;
+      map.addLayer?.(
+        {
+          id: "bengaluru-3d-buildings",
+          source: sourceKey,
+          "source-layer": "building",
+          type: "fill-extrusion",
+          minzoom: 14.5,
+          paint: {
+            "fill-extrusion-color": "#d8dee9",
+            "fill-extrusion-height": ["coalesce", ["get", "render_height"], ["get", "height"], 14],
+            "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
+            "fill-extrusion-opacity": 0.85,
+          },
+        },
+        firstSymbolId
+      );
+    } catch {
+      // Safe guard for jsdom or partial MapLibre style mocks.
+    }
+  }, []);
+
+  const syncWaterloggingSourcesAndLayers = useCallback((map) => {
+    if (!map) return;
+    try {
+      const segmentsData = roadSegmentsRef.current ?? EMPTY_FC;
+      const existingSegmentsSrc = map.getSource?.("waterlogging-segments-src");
+      if (existingSegmentsSrc) {
+        existingSegmentsSrc.setData?.(segmentsData);
+      } else {
+        map.addSource?.("waterlogging-segments-src", {
+          type: "geojson",
+          data: segmentsData,
+        });
+      }
+
+      if (!map.getLayer?.("waterlogging-segments-layer")) {
+        map.addLayer?.({
+          id: "waterlogging-segments-layer",
+          type: "line",
+          source: "waterlogging-segments-src",
+          layout: {
+            "line-join": "round",
+            "line-cap": "round",
+          },
+          paint: {
+            "line-color": [
+              "match",
+              ["get", "risk_level"],
+              "Severe / High",
+              "#B91C1C",
+              "Moderate",
+              "#B45309",
+              "#15803D",
+            ],
+            "line-width": buildSegmentsLineWidth(selectedSegmentIdRef.current),
+            "line-opacity": 0.9,
+          },
+        });
+      } else {
+        map.setPaintProperty?.(
+          "waterlogging-segments-layer",
+          "line-width",
+          buildSegmentsLineWidth(selectedSegmentIdRef.current)
+        );
+      }
+
+      const incidentsData = incidentsRef.current ?? EMPTY_FC;
+      const existingIncidentsSrc = map.getSource?.("waterlogging-incidents-src");
+      if (existingIncidentsSrc) {
+        existingIncidentsSrc.setData?.(incidentsData);
+      } else {
+        map.addSource?.("waterlogging-incidents-src", {
+          type: "geojson",
+          data: incidentsData,
+        });
+      }
+
+      if (!map.getLayer?.("waterlogging-incidents-layer")) {
+        map.addLayer?.({
+          id: "waterlogging-incidents-layer",
+          type: "circle",
+          source: "waterlogging-incidents-src",
+          paint: {
+            "circle-radius": ["match", ["get", "severity_class"], "L3", 9, 7],
+            "circle-color": [
+              "match",
+              ["get", "severity_class"],
+              "L3",
+              "#B91C1C",
+              "L2",
+              "#B45309",
+              "L1",
+              "#15803D",
+              "L0",
+              "#334155",
+              "#15803D",
+            ],
+            "circle-stroke-color": "#FFFFFF",
+            "circle-stroke-width": 2,
+            "circle-opacity": 0.94,
+          },
+        });
+      }
+
+      const coords = pickedCoordsRef.current;
+      const showPin =
+        (pickLocationModeRef.current || isReportOpenRef.current) &&
+        coords &&
+        Number.isFinite(coords.lat) &&
+        Number.isFinite(coords.lon);
+
+      const pinData = showPin
+        ? {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: {
+                  type: "Point",
+                  coordinates: [coords.lon, coords.lat],
+                },
+                properties: {
+                  label: `Selected report pin (${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)})`,
+                },
+              },
+            ],
+          }
+        : EMPTY_FC;
+
+      const existingPinSrc = map.getSource?.("report-pin-src");
+      if (existingPinSrc) {
+        existingPinSrc.setData?.(pinData);
+      } else {
+        map.addSource?.("report-pin-src", {
+          type: "geojson",
+          data: pinData,
+        });
+      }
+
+      if (!map.getLayer?.("report-pin-layer")) {
+        map.addLayer?.({
+          id: "report-pin-layer",
+          type: "circle",
+          source: "report-pin-src",
+          paint: {
+            "circle-radius": 9,
+            "circle-color": "#FFFFFF",
+            "circle-stroke-color": "#0F4C81",
+            "circle-stroke-width": 3,
+          },
+        });
+      }
+    } catch {
+      // Safe guard for jsdom or partial MapLibre mocks.
+    }
+  }, []);
+
+  const fitSegmentBounds = useCallback((segId) => {
+    const map = mapRef.current;
+    if (!map || !segId) {
+      return;
+    }
+    const features = roadSegmentsRef.current?.features ?? [];
+    const feature = features.find((f) => f?.properties?.id === segId);
+    const coords = feature?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length === 0) {
+      return;
+    }
+
+    try {
+      let minLng = Infinity;
+      let minLat = Infinity;
+      let maxLng = -Infinity;
+      let maxLat = -Infinity;
+
+      for (const pt of coords) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const [lng, lat] = pt;
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+        if (lng < minLng) minLng = lng;
+        if (lat < minLat) minLat = lat;
+        if (lng > maxLng) maxLng = lng;
+        if (lat > maxLat) maxLat = lat;
+      }
+      if (!Number.isFinite(minLng)) return;
+
+      const isDesktop = typeof window !== "undefined" ? window.innerWidth >= 1024 : true;
+      map.fitBounds?.(
+        [
+          [minLng, minLat],
+          [maxLng, maxLat],
+        ],
+        {
+          padding: {
+            left: isDesktop && drawerOpenRef.current ? 460 : 40,
+            top: 140,
+            bottom: 80,
+            right: 80,
+          },
+          maxZoom: 15.8,
+          duration: 800,
+        }
+      );
+    } catch {
+      // Safe guard for partial MapLibre mocks.
+    }
+  }, []);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -94,253 +386,462 @@ export default function FloodMap({
 
     let mapInstance = null;
     try {
-      if (typeof L?.map !== "function") {
+      if (typeof MapLibreMap !== "function") {
         return undefined;
       }
 
-      mapInstance = L.map(container, {
-        center: BENGALURU_CENTER,
-        zoom: DEFAULT_ZOOM,
-        zoomControl: true,
+      const startLoc = LOCALITIES[activeLocality] || LOCALITIES.overview;
+      const startPreset = PRESETS[presetRef.current] || PRESETS.liberty;
+
+      if (typeof setWorkerUrl === "function" && maplibreWorkerUrl) {
+        setWorkerUrl(maplibreWorkerUrl);
+      }
+
+      styleLoadedRef.current = false;
+      mapInstance = new MapLibreMap({
+        container,
+        style: startPreset.style,
+        center: [startLoc.lng, startLoc.lat],
+        zoom: startLoc.zoom,
+        pitch: 38,
+        bearing: -12,
+        antialias: true,
+        attributionControl: { compact: true },
       });
 
-      if (typeof L.tileLayer === "function") {
-        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          attribution: "&copy; OpenStreetMap contributors",
-          maxZoom: 19,
-        }).addTo(mapInstance);
-      }
+      const collapseCompactAttribution = () => {
+        container.querySelectorAll?.(".maplibregl-ctrl-attrib.maplibregl-compact").forEach((el) => {
+          el.classList.remove("maplibregl-compact-show");
+          el.removeAttribute("open");
+        });
+      };
+      collapseCompactAttribution();
+      mapInstance.once?.("load", collapseCompactAttribution);
 
-      segmentsLayerRef.current =
-        typeof L.layerGroup === "function" ? L.layerGroup().addTo(mapInstance) : null;
-      incidentsLayerRef.current =
-        typeof L.layerGroup === "function" ? L.layerGroup().addTo(mapInstance) : null;
-      pinLayerRef.current =
-        typeof L.layerGroup === "function" ? L.layerGroup().addTo(mapInstance) : null;
+      mapInstance.on?.("style.load", () => {
+        styleLoadedRef.current = true;
+        ensure3DBuildings(mapInstance);
+        syncWaterloggingSourcesAndLayers(mapInstance);
+      });
 
-      if (typeof mapInstance.on === "function") {
-        mapInstance.on("click", (event) => {
-          const latlng = event?.latlng;
-          if (latlng && Number.isFinite(latlng.lat) && Number.isFinite(latlng.lng)) {
-            onPickCoordsRef.current?.({
-              lat: Number(latlng.lat.toFixed(6)),
-              lon: Number(latlng.lng.toFixed(6)),
+      mapInstance.on?.("click", "waterlogging-incidents-layer", (event) => {
+        const feature = event?.features?.[0];
+        if (!feature) return;
+        if (event.originalEvent) {
+          event.originalEvent._handledByIncident = true;
+        }
+        onSelectIncidentRef.current?.(feature.properties ?? {});
+      });
+
+      mapInstance.on?.("click", "waterlogging-segments-layer", (event) => {
+        if (event?.originalEvent?._handledByIncident) return;
+        const feature = event?.features?.[0];
+        const segId = feature?.properties?.id;
+        if (segId) {
+          if (segId === selectedSegmentIdRef.current) {
+            fitSegmentBounds(segId);
+          }
+          onSelectSegmentRef.current?.(segId);
+        }
+      });
+
+      mapInstance.on?.("click", (event) => {
+        if (!pickLocationModeRef.current) {
+          return;
+        }
+        if (event?.originalEvent?._handledByIncident) {
+          return;
+        }
+        const lngLat = event?.lngLat;
+        if (lngLat && Number.isFinite(lngLat.lat) && Number.isFinite(lngLat.lng)) {
+          onPickCoordsRef.current?.({
+            lat: Number(lngLat.lat.toFixed(6)),
+            lon: Number(lngLat.lng.toFixed(6)),
+          });
+        }
+      });
+
+      mapInstance.on?.("move", () => {
+        try {
+          const center = mapInstance.getCenter?.();
+          const zoom = mapInstance.getZoom?.();
+          if (
+            center &&
+            Number.isFinite(center.lat) &&
+            Number.isFinite(center.lng) &&
+            Number.isFinite(zoom)
+          ) {
+            setViewState({
+              lat: center.lat,
+              lng: center.lng,
+              zoom,
             });
           }
-        });
-      }
+        } catch {
+          // Ignore mocked center/zoom errors.
+        }
+      });
+
+      const setCanvasCursor = (cursor) => {
+        try {
+          const canvas = mapInstance.getCanvas?.();
+          if (canvas?.style) {
+            canvas.style.cursor = cursor;
+          }
+        } catch {
+          // Ignore in mocked jsdom.
+        }
+      };
+
+      mapInstance.on?.("mouseenter", "waterlogging-incidents-layer", (event) => {
+        setCanvasCursor("pointer");
+        try {
+          const feature = event?.features?.[0];
+          const coords = feature?.geometry?.coordinates;
+          const props = feature?.properties ?? {};
+          if (feature && Array.isArray(coords) && typeof Popup === "function") {
+            popupRef.current?.remove?.();
+            popupRef.current = new Popup({
+              closeButton: false,
+              closeOnClick: false,
+              offset: 12,
+            })
+              .setLngLat(coords)
+              .setHTML(
+                `Incident #${props.id ?? ""} (${props.severity_class ?? ""}) · R=${Number(
+                  props.risk_score ?? 0
+                ).toFixed(2)}`
+              )
+              .addTo(mapInstance);
+          }
+        } catch {
+          // Ignore popup errors in partial mocks.
+        }
+      });
+
+      mapInstance.on?.("mouseleave", "waterlogging-incidents-layer", () => {
+        setCanvasCursor(pickLocationModeRef.current ? "crosshair" : "");
+        try {
+          popupRef.current?.remove?.();
+        } catch {
+          // Ignore popup cleanup errors.
+        }
+      });
+
+      mapInstance.on?.("mouseenter", "waterlogging-segments-layer", () => {
+        setCanvasCursor("pointer");
+      });
+
+      mapInstance.on?.("mouseleave", "waterlogging-segments-layer", () => {
+        setCanvasCursor(pickLocationModeRef.current ? "crosshair" : "");
+      });
 
       mapRef.current = mapInstance;
-      setLeafletActive(true);
+      setMapActive(true);
     } catch {
-      // jsdom or headless DOM without SVG/layout support falls back cleanly to DOM controls below.
+      // jsdom or WebGL-less environments fall back cleanly to DOM controls & incident chips.
       mapRef.current = null;
-      setLeafletActive(false);
+      setMapActive(false);
     }
 
     return () => {
       try {
+        popupRef.current?.remove?.();
         mapInstance?.remove?.();
       } catch {
         // Ignore cleanup errors in mocked/jsdom environments.
       }
       mapRef.current = null;
-      segmentsLayerRef.current = null;
-      incidentsLayerRef.current = null;
-      pinLayerRef.current = null;
-      setLeafletActive(false);
+      setMapActive(false);
     };
-  }, []);
+  }, [ensure3DBuildings, syncWaterloggingSourcesAndLayers, fitSegmentBounds]);
 
   useEffect(() => {
-    const layer = segmentsLayerRef.current;
-    if (!layer || !mapRef.current) {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!styleLoadedRef.current && typeof map.isStyleLoaded === "function" && !map.isStyleLoaded()) {
       return;
     }
-    try {
-      layer.clearLayers?.();
-      const features = roadSegments?.features ?? [];
-      for (const feature of features) {
-        const coordsLonLat = feature?.geometry?.coordinates;
-        if (!Array.isArray(coordsLonLat) || coordsLonLat.length < 2) {
-          continue;
-        }
-        const latLngs = coordsLonLat.map(([lon, lat]) => [lat, lon]);
-        const props = feature.properties ?? {};
-        const styleCfg = RISK_STYLE_MAP[props.risk_level] ?? RISK_STYLE_MAP.Low;
-        const isSelected = selectedSegmentId && props.id === selectedSegmentId;
-
-        if (typeof L.polyline === "function") {
-          const polyline = L.polyline(latLngs, {
-            color: styleCfg.color,
-            weight: isSelected ? styleCfg.weight + 3 : styleCfg.weight,
-            opacity: isSelected ? 1 : 0.86,
-          });
-          polyline.bindTooltip?.(
-            `${props.name || props.id} — ${props.risk_level || "Low"} (R=${Number(
-              props.risk_score ?? 0
-            ).toFixed(2)})`
-          );
-          polyline.on?.("click", () => {
-            onSelectSegmentRef.current?.(props.id);
-          });
-          polyline.addTo?.(layer);
-
-          if (isSelected && typeof mapRef.current.fitBounds === "function") {
-            mapRef.current.fitBounds(polyline.getBounds(), {
-              maxZoom: 15,
-              padding: [36, 36],
-            });
-          }
-        }
-      }
-    } catch {
-      // Safe guard for partial Leaflet mocks in unit tests.
-    }
-  }, [roadSegments, selectedSegmentId]);
+    syncWaterloggingSourcesAndLayers(map);
+  }, [
+    roadSegments,
+    incidents,
+    pickedCoords,
+    pickLocationMode,
+    isReportOpen,
+    selectedSegmentId,
+    syncWaterloggingSourcesAndLayers,
+  ]);
 
   useEffect(() => {
-    const layer = incidentsLayerRef.current;
-    if (!layer || !mapRef.current) {
+    presetRef.current = activePreset;
+    if (prevPresetRef.current === activePreset) {
       return;
     }
+    prevPresetRef.current = activePreset;
+    const map = mapRef.current;
+    if (!map) return;
     try {
-      layer.clearLayers?.();
-      const features = incidents?.features ?? [];
-      for (const feature of features) {
-        const coords = feature?.geometry?.coordinates;
-        if (!Array.isArray(coords) || coords.length < 2) {
-          continue;
-        }
-        const [lon, lat] = coords;
-        const props = feature.properties ?? {};
-        const sevCfg = SEVERITY_STYLE_MAP[props.severity_class] ?? SEVERITY_STYLE_MAP.L1;
-
-        if (typeof L.circleMarker === "function") {
-          const marker = L.circleMarker([lat, lon], {
-            radius: props.severity_class === "L3" ? 9 : 7,
-            color: "#FFFFFF",
-            weight: 2,
-            fillColor: sevCfg.color,
-            fillOpacity: 0.94,
-          });
-          marker.bindTooltip?.(
-            `Incident #${props.id} (${props.severity_class}) • ${props.risk_level} • R=${Number(
-              props.risk_score ?? 0
-            ).toFixed(2)}`
-          );
-          marker.on?.("click", () => {
-            onSelectIncidentRef.current?.(props);
-          });
-          marker.addTo?.(layer);
-        }
-      }
+      styleLoadedRef.current = false;
+      const nextStyle = (PRESETS[activePreset] ?? PRESETS.liberty).style;
+      map.setStyle?.(nextStyle);
     } catch {
-      // Safe guard for partial Leaflet mocks in unit tests.
+      // Safe guard for partial MapLibre mocks.
     }
-  }, [incidents]);
+  }, [activePreset]);
 
   useEffect(() => {
-    const layer = pinLayerRef.current;
-    if (!layer || !mapRef.current) {
+    if (prevLocalityRef.current === activeLocality) {
       return;
     }
+    prevLocalityRef.current = activeLocality;
+    const map = mapRef.current;
+    const target = LOCALITIES[activeLocality] || LOCALITIES.overview;
+    if (!map || !target) return;
     try {
-      layer.clearLayers?.();
-      if (
-        pickedCoords &&
-        Number.isFinite(pickedCoords.lat) &&
-        Number.isFinite(pickedCoords.lon) &&
-        typeof L.circleMarker === "function"
-      ) {
-        const pin = L.circleMarker([pickedCoords.lat, pickedCoords.lon], {
-          radius: 8,
-          color: "#0F4C81",
-          weight: 3,
-          fillColor: "#FFFFFF",
-          fillOpacity: 1,
-        });
-        pin.bindTooltip?.(
-          `Selected report pin (${pickedCoords.lat.toFixed(4)}, ${pickedCoords.lon.toFixed(4)})`
-        );
-        pin.addTo?.(layer);
-      }
+      map.flyTo?.({
+        center: [target.lng, target.lat],
+        zoom: target.zoom,
+        pitch: is3DRef.current ? (activeLocality === "overview" ? 38 : 45) : 0,
+        bearing: -12,
+        duration: 1100,
+      });
     } catch {
-      // Safe guard for partial Leaflet mocks in unit tests.
+      // Safe guard for partial MapLibre mocks.
     }
-  }, [pickedCoords]);
+  }, [activeLocality]);
 
-  const incidentFeatures = useMemo(() => incidents?.features ?? [], [incidents]);
-  const segmentCount = roadSegments?.features?.length ?? 0;
+  useEffect(() => {
+    fitSegmentBounds(selectedSegmentId);
+  }, [selectedSegmentId, roadSegments, fitSegmentBounds]);
+
+  const handlePresetSelect = (nextPreset) => {
+    if (!PRESETS[nextPreset]) return;
+    if (onPresetChange) {
+      onPresetChange(nextPreset);
+    } else {
+      setInternalPreset(nextPreset);
+    }
+  };
+
+  const handleLocalitySelect = (event) => {
+    const nextLocality = event.target.value;
+    if (!LOCALITIES[nextLocality]) return;
+    if (onLocalityChange) {
+      onLocalityChange(nextLocality);
+    } else {
+      setInternalLocality(nextLocality);
+    }
+  };
+
+  const handleToggle3D = () => {
+    const next3D = !is3D;
+    setIs3D(next3D);
+    try {
+      mapRef.current?.easeTo?.({
+        pitch: next3D ? 45 : 0,
+        duration: 500,
+      });
+    } catch {
+      // Safe guard for partial MapLibre mocks.
+    }
+  };
+
+  const handleRecenter = () => {
+    const target = LOCALITIES[activeLocality] || LOCALITIES.overview;
+    try {
+      mapRef.current?.flyTo?.({
+        center: [target.lng, target.lat],
+        zoom: target.zoom,
+        pitch: is3D ? (activeLocality === "overview" ? 38 : 45) : 0,
+        bearing: -12,
+        duration: 900,
+      });
+    } catch {
+      // Safe guard for partial MapLibre mocks.
+    }
+  };
+
+  const handleZoomIn = () => {
+    try {
+      mapRef.current?.zoomIn?.({ duration: 300 });
+    } catch {
+      // Safe guard.
+    }
+  };
+
+  const handleZoomOut = () => {
+    try {
+      mapRef.current?.zoomOut?.({ duration: 300 });
+    } catch {
+      // Safe guard.
+    }
+  };
+
+  const isDarkHud = Boolean(PRESETS[activePreset]?.dark);
+  const hudSurfaceClass = isDarkHud
+    ? "bg-slate-950/92 text-slate-100 border-slate-700"
+    : "bg-white/95 text-slate-900 border-slate-300";
+  const hudBtnClass = isDarkHud
+    ? "bg-slate-950/92 text-slate-100 border-slate-700 hover:bg-slate-800"
+    : "bg-white/95 text-slate-900 border-slate-300 hover:bg-slate-100";
+  const hudSelectClass = isDarkHud
+    ? "bg-slate-900 text-slate-100 border-slate-700"
+    : "bg-white text-slate-900 border-slate-300";
 
   return (
-    <section className="map-card" aria-labelledby="map-section-title">
-      <div className="map-card-header">
-        <div className="map-title-row">
-          <Layers size={18} aria-hidden="true" />
-          <h2 id="map-section-title">Bengaluru Road Risk &amp; Incident Telemetry Map</h2>
-        </div>
-        <div className="map-meta-status">
-          <span>{segmentCount} road segments</span>
-          <span>{incidentFeatures.length} incidents in window</span>
-          {pickLocationMode ? (
-            <span className="pick-mode-banner" role="status">
-              <Crosshair size={14} aria-hidden="true" />
-              Click anywhere on the map to set report coordinates
-            </span>
-          ) : null}
-        </div>
-      </div>
+    <section
+      className="relative h-full w-full"
+      aria-labelledby="map-section-title"
+      data-map-theme={isDarkHud ? "dark" : "light"}
+    >
+      <h2 id="map-section-title" className="sr-only">
+        Bengaluru Road Risk &amp; Incident Telemetry Map
+      </h2>
 
-      <div className={`map-frame ${pickLocationMode ? "map-frame--picking" : ""}`}>
+      <div
+        ref={containerRef}
+        className={`fixed inset-0 z-0 h-screen w-screen bg-[#E2E8F0] [&_.maplibregl-ctrl-bottom-right]:!right-16 [&_.maplibregl-ctrl-bottom-right]:!bottom-2.5 ${
+          pickLocationMode ? "cursor-crosshair" : ""
+        }`}
+        role="region"
+        aria-label="Interactive Bengaluru flood risk map"
+        data-maplibre-active={mapActive ? "true" : "false"}
+      />
+
+      <div
+        className="pointer-events-none fixed bottom-16 left-3 right-16 z-20 flex flex-wrap items-center gap-2 lg:bottom-auto lg:left-auto lg:right-4 lg:top-28 lg:justify-end"
+        aria-label="3D Map style and locality controls"
+      >
         <div
-          ref={containerRef}
-          className="flood-map-canvas"
-          role="region"
-          aria-label="Interactive Bengaluru flood risk map"
-          data-leaflet-active={leafletActive ? "true" : "false"}
-        />
-        {loading ? (
-          <div className="map-loading-overlay" role="status" aria-live="polite">
-            Updating map telemetry...
-          </div>
-        ) : null}
+          className={`pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full border p-1 shadow-md backdrop-blur-md ${hudSurfaceClass}`}
+          role="group"
+          aria-label="Map style presets"
+        >
+          {Object.entries(PRESETS).map(([key, cfg]) => {
+            const isActive = activePreset === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => handlePresetSelect(key)}
+                className={`min-h-8 cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-1 ${
+                  isActive
+                    ? "bg-[#0F4C81] text-white"
+                    : isDarkHud
+                      ? "bg-transparent text-slate-200 hover:bg-slate-800"
+                      : "bg-transparent text-slate-800 hover:bg-slate-100"
+                }`}
+              >
+                {cfg.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          className={`pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-xl border px-2.5 py-1 shadow-md ${hudSurfaceClass}`}
+        >
+          <label
+            htmlFor="locality-select"
+            className={`text-xs font-semibold ${isDarkHud ? "text-slate-200" : "text-slate-700"}`}
+          >
+            Locality
+          </label>
+          <select
+            id="locality-select"
+            aria-label="Fly to locality"
+            value={activeLocality}
+            onChange={handleLocalitySelect}
+            className={`min-h-8 max-w-[170px] sm:max-w-[220px] rounded-md border px-2 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] ${hudSelectClass}`}
+          >
+            {Object.entries(LOCALITIES).map(([key, loc]) => (
+              <option key={key} value={key}>
+                {loc.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
-      {MAP_LEGEND_ITEMS}
-
-      <div className="incident-strip" aria-label="Visible incidents quick inspector">
-        <div className="incident-strip-header">
-          <MapPin size={16} aria-hidden="true" />
-          <span>Inspect Incident Grad-CAM &amp; AHP Score (keyboard accessible):</span>
+      {pickLocationMode ? (
+        <div
+          className="fixed top-32 lg:top-28 left-1/2 z-20 inline-flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#0A365C] bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white shadow-md"
+          role="status"
+        >
+          <Crosshair size={14} aria-hidden="true" className="shrink-0" />
+          <span>Click anywhere on the map to set report coordinates</span>
         </div>
-        {incidentFeatures.length === 0 ? (
-          <p className="incident-strip-empty">
-            No incidents match the selected timeframe and severity filter. Try widening to 24h or
-            selecting All Severities.
-          </p>
-        ) : (
-          <div className="incident-chip-list">
-            {incidentFeatures.slice(0, 10).map((feature) => {
-              const props = feature.properties ?? {};
-              const sevClass = props.severity_class || "L0";
-              return (
-                <button
-                  key={props.id}
-                  type="button"
-                  className={`incident-chip incident-chip--${sevClass.toLowerCase()}`}
-                  onClick={() => onSelectIncident?.(props)}
-                >
-                  <span className="incident-chip-sev">{sevClass}</span>
-                  <span>
-                    #{props.id} &middot; {props.risk_level} (R=
-                    {Number(props.risk_score ?? 0).toFixed(2)})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+      ) : null}
+
+      {loading ? (
+        <div
+          className={`fixed bottom-14 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3 py-1 text-xs font-semibold shadow-md lg:bottom-4 ${hudSurfaceClass}`}
+          role="status"
+          aria-live="polite"
+        >
+          Updating map telemetry…
+        </div>
+      ) : null}
+
+      <div
+        className={`fixed bottom-3 left-3 z-20 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-medium tabular-nums shadow-md lg:left-4 ${hudSurfaceClass}`}
+        data-testid="map-coordinates-readout"
+      >
+        {viewState.lat.toFixed(4)}° N, {viewState.lng.toFixed(4)}° E · Z {viewState.zoom.toFixed(1)}
+      </div>
+
+      <div
+        className="pointer-events-none fixed bottom-3 right-3 z-20 flex flex-col items-end gap-1.5 lg:right-4"
+        role="group"
+        aria-label="Map camera controls"
+      >
+        <button
+          type="button"
+          aria-pressed={is3D}
+          onClick={handleToggle3D}
+          className={`pointer-events-auto inline-flex min-h-[44px] min-w-[44px] lg:min-h-9 lg:min-w-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-xs font-bold shadow-md transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-2 ${hudBtnClass}`}
+        >
+          {is3D ? "3D" : "2D"}
+        </button>
+
+        <button
+          type="button"
+          aria-label="Recenter map"
+          onClick={handleRecenter}
+          className={`pointer-events-auto inline-flex min-h-[44px] min-w-[44px] lg:min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-md transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-2 ${hudBtnClass}`}
+        >
+          <Compass size={15} aria-hidden="true" />
+          <span className="hidden sm:inline">Recenter</span>
+        </button>
+
+        <div
+          className={`pointer-events-auto flex flex-col overflow-hidden rounded-lg border shadow-md ${hudSurfaceClass}`}
+        >
+          <button
+            type="button"
+            aria-label="Zoom in"
+            onClick={handleZoomIn}
+            className={`inline-flex h-[44px] w-[44px] lg:h-9 lg:w-9 cursor-pointer items-center justify-center border-b transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-inset ${
+              isDarkHud
+                ? "border-slate-700 hover:bg-slate-800"
+                : "border-slate-300 hover:bg-slate-100"
+            }`}
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out"
+            onClick={handleZoomOut}
+            className={`inline-flex h-[44px] w-[44px] lg:h-9 lg:w-9 cursor-pointer items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-inset ${
+              isDarkHud ? "hover:bg-slate-800" : "hover:bg-slate-100"
+            }`}
+          >
+            <Minus size={15} aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </section>
   );
