@@ -15,24 +15,47 @@ from typing import Any
 
 import numpy as np
 import onnxruntime as ort
-from PIL import Image
-
-from backend.app.ml.relevance_filter import preprocess_for_model
+from PIL import Image, ImageOps
 
 IMAGE_EXTS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp"})
 STAGE1_CLASSES: tuple[str, ...] = ("Invalid/NonStreet", "Valid_Street")
 STAGE2_CLASSES: tuple[str, ...] = ("L0_Dry", "L1_Low", "L2_Mod", "L3_Severe")
 SEVERITY_CODES: tuple[str, ...] = ("L0", "L1", "L2", "L3")
+OOD_NEGATIVE_BUCKETS: tuple[str, ...] = ("indoor", "nature", "cutout", "object", "bucket", "screenshot")
 DEFAULT_S_VIS_WEIGHTS: tuple[float, ...] = (0.0, 0.33, 0.67, 1.0)
 DEFAULT_SEED = 42
 DEFAULT_VAL_FRACTION = 0.2
 _STURM_GROUP_RE = re.compile(r"^sturm_Level\d+_([^-]+-\d+)-")
+_OOD_SCENE_GROUP_RE = re.compile(
+    r"^(indoor|nature|cutout|object|bucket|screenshot)_(.+?)(?:_(?:crop|frame|aug|patch|tile)\d+|(?<=\d)_\d{1,2})$",
+    re.IGNORECASE,
+)
+_DARK_SCENE_GROUP_RE = re.compile(
+    r"^(?:dark|rain|flooddet)_(?:L\d+_[A-Za-z]+_)?(.+?)(?:_(?:crop|frame|aug|patch|tile)\d+|(?<=\d)_\d{1,2})$",
+    re.IGNORECASE,
+)
+_MULTI_FRAME_SUFFIX_RE = re.compile(
+    r"^(.+?)(?:[_-](?:crop|frame|aug|patch|tile)\d+)$",
+    re.IGNORECASE,
+)
 
 
 def _sample_group_key(path: Path) -> str:
-    """Keep crops of the same STURM vehicle (e.g. car-1001) in the same split."""
+    """Group STURM vehicle crops and multi-frame/augmented scene stems across splits."""
     match = _STURM_GROUP_RE.match(path.name)
-    return f"sturm:{match.group(1)}" if match else path.stem
+    if match:
+        return f"sturm:{match.group(1)}"
+    stem = path.stem
+    ood_match = _OOD_SCENE_GROUP_RE.match(stem)
+    if ood_match:
+        return f"{ood_match.group(1).lower()}:{ood_match.group(2)}"
+    dark_match = _DARK_SCENE_GROUP_RE.match(stem)
+    if dark_match:
+        return f"dark:{dark_match.group(1)}"
+    frame_match = _MULTI_FRAME_SUFFIX_RE.match(stem)
+    if frame_match:
+        return frame_match.group(1)
+    return stem
 
 
 def collect_taxonomy_samples(
@@ -60,7 +83,7 @@ def collect_taxonomy_samples(
     if not invalid_files:
         raise ValueError(f"Folder Invalid/NonStreet has 0 images under {dataset_root}")
     for path in invalid_files:
-        stage1_samples.append((str(path), 0, path.stem))
+        stage1_samples.append((str(path), 0, _sample_group_key(path)))
 
     for class_idx, folder_name in enumerate(stage2_classes):
         class_dir = dataset_root / folder_name
@@ -120,6 +143,90 @@ split_grouped_stratified = split_stratified
 
 def _safe_div(num: float, den: float) -> float:
     return float(num / den) if den > 0 else 0.0
+
+
+def extract_ood_bucket(path_str: str) -> str:
+    """Extract canonical OOD negative bucket from filename prefix."""
+    name = Path(path_str).name.lower()
+    for bucket in OOD_NEGATIVE_BUCKETS:
+        if name.startswith(f"{bucket}_"):
+            return bucket
+    return "other"
+
+
+def apply_temperature_scaling(probs: np.ndarray, temperature: float) -> np.ndarray:
+    """Apply scalar temperature scaling in logit space to binary probabilities."""
+    arr = np.asarray(probs, dtype=np.float64)
+    temp = max(float(temperature), 1e-3)
+    if abs(temp - 1.0) <= 1e-6:
+        return arr.astype(np.float32)
+    clipped = np.clip(arr, 1e-6, 1.0 - 1e-6)
+    logits = np.log(clipped / (1.0 - clipped)) / temp
+    return (1.0 / (1.0 + np.exp(-logits))).astype(np.float32)
+
+
+def compute_pr_auc(y_true: Sequence[int], y_scores: Sequence[float]) -> float:
+    """Compute Precision-Recall AUC (step-integral average precision) in pure NumPy."""
+    if len(y_true) != len(y_scores):
+        raise ValueError("y_true and y_scores must have equal length.")
+    if not y_true:
+        return 0.0
+    y_t = np.asarray(y_true, dtype=np.int64)
+    y_s = np.asarray(y_scores, dtype=np.float64)
+    n_pos = int(np.sum(y_t == 1))
+    if n_pos == 0:
+        return 0.0
+
+    order = np.argsort(-y_s, kind="mergesort")
+    y_t_sorted = y_t[order]
+    y_s_sorted = y_s[order]
+
+    distinct_idx = np.where(np.diff(y_s_sorted) != 0)[0]
+    threshold_idxs = np.r_[distinct_idx, y_t_sorted.size - 1]
+
+    tps = np.cumsum(y_t_sorted == 1)[threshold_idxs]
+    fps = (threshold_idxs + 1) - tps
+    precision = tps / (tps + fps)
+    recall = tps / n_pos
+    recall_prev = np.r_[0.0, recall[:-1]]
+    return round(float(np.sum((recall - recall_prev) * precision)), 6)
+
+
+def compute_fpr_at_recall(
+    y_true: Sequence[int],
+    y_scores: Sequence[float],
+    target_recall: float = 0.95,
+) -> dict[str, float]:
+    """Compute minimum FPR achieved at or above target_recall."""
+    if len(y_true) != len(y_scores):
+        raise ValueError("y_true and y_scores must have equal length.")
+    y_t = np.asarray(y_true, dtype=np.int64)
+    y_s = np.asarray(y_scores, dtype=np.float64)
+    n_pos = int(np.sum(y_t == 1))
+    n_neg = int(np.sum(y_t == 0))
+    if n_pos == 0 or n_neg == 0:
+        return {"fpr": 0.0, "achieved_recall": 0.0 if n_pos == 0 else 1.0, "threshold": 0.5}
+
+    order = np.argsort(-y_s, kind="mergesort")
+    y_t_sorted = y_t[order]
+    y_s_sorted = y_s[order]
+
+    distinct_idx = np.where(np.diff(y_s_sorted) != 0)[0]
+    threshold_idxs = np.r_[distinct_idx, y_t_sorted.size - 1]
+
+    tps = np.cumsum(y_t_sorted == 1)[threshold_idxs]
+    fps = (threshold_idxs + 1) - tps
+    recalls = tps / n_pos
+    fprs = fps / n_neg
+    thresholds = y_s_sorted[threshold_idxs]
+
+    valid_idxs = np.where(recalls >= target_recall)[0]
+    chosen = int(valid_idxs[0]) if valid_idxs.size > 0 else int(threshold_idxs.size - 1)
+    return {
+        "fpr": round(float(fprs[chosen]), 6),
+        "achieved_recall": round(float(recalls[chosen]), 6),
+        "threshold": round(float(thresholds[chosen]), 6),
+    }
 
 
 def compute_binary_metrics(y_true: Sequence[int], y_pred: Sequence[int]) -> dict[str, Any]:
@@ -223,8 +330,16 @@ def _load_metadata(weights_dir: Path) -> dict[str, Any]:
 
 def _load_image_tensor(path: str, input_size: tuple[int, int]) -> np.ndarray:
     with Image.open(path) as img:
-        rgb_arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
-    return preprocess_for_model(rgb_arr, size=input_size)[0]
+        img = ImageOps.exif_transpose(img)
+        if img.mode == "P" and "transparency" in img.info:
+            img = img.convert("RGBA")
+        if img.mode in ("RGBA", "LA"):
+            bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+            rgb = Image.alpha_composite(bg, img.convert("RGBA")).convert("RGB")
+        else:
+            rgb = img.convert("RGB")
+        padded = ImageOps.pad(rgb, input_size, method=Image.BILINEAR, color=(0, 0, 0))
+    return np.asarray(padded, dtype=np.float32) / 255.0
 
 
 def _run_batched_inference(
@@ -265,6 +380,8 @@ def evaluate_models(
     stage2_classes = tuple(metadata.get("stage2_classes", STAGE2_CLASSES))
     severity_codes = tuple(metadata.get("severity_codes", SEVERITY_CODES))
     s_vis_weights = np.asarray(metadata.get("s_vis_weights", DEFAULT_S_VIS_WEIGHTS), dtype=np.float32)
+    stage1_threshold = float(metadata.get("stage1_threshold", 0.5))
+    stage1_temperature = float(metadata.get("stage1_temperature", 1.0))
 
     s1_onnx = weights_dir / "stage1_relevance.onnx"
     s2_onnx = weights_dir / "stage2_cbam_resnet50.onnx"
@@ -281,9 +398,32 @@ def evaluate_models(
     s1_paths = [p for p, _ in s1_val]
     s1_true = [y for _, y in s1_val]
     s1_raw, s1_elapsed = _run_batched_inference(s1_session, s1_paths, input_size, batch_size)
-    s1_probs = s1_raw[:, 1] if s1_raw.ndim == 2 and s1_raw.shape[1] == 2 else s1_raw.reshape(-1)
-    s1_pred = [1 if float(prob) >= 0.5 else 0 for prob in s1_probs]
+    s1_raw_probs = s1_raw[:, 1] if s1_raw.ndim == 2 and s1_raw.shape[1] == 2 else s1_raw.reshape(-1)
+    s1_probs = apply_temperature_scaling(s1_raw_probs, stage1_temperature)
+    s1_pred = [1 if float(prob) >= stage1_threshold else 0 for prob in s1_probs]
     s1_metrics = compute_binary_metrics(s1_true, s1_pred)
+    s1_metrics["threshold"] = round(stage1_threshold, 6)
+    s1_metrics["temperature"] = round(stage1_temperature, 6)
+    s1_metrics["pr_auc"] = compute_pr_auc(s1_true, s1_probs)
+    s1_metrics["fpr_at_95_recall"] = compute_fpr_at_recall(s1_true, s1_probs, target_recall=0.95)
+
+    bucket_totals: Counter[str] = Counter()
+    bucket_fps: Counter[str] = Counter()
+    for path, y, pred in zip(s1_paths, s1_true, s1_pred):
+        if y == 0:
+            bucket = extract_ood_bucket(path)
+            bucket_totals[bucket] += 1
+            if pred == 1:
+                bucket_fps[bucket] += 1
+    s1_metrics["ood_slice_fpr"] = {
+        bucket: {
+            "total": bucket_totals[bucket],
+            "fp": bucket_fps[bucket],
+            "fpr": round(_safe_div(bucket_fps[bucket], bucket_totals[bucket]), 4),
+        }
+        for bucket in (*OOD_NEGATIVE_BUCKETS, "other")
+        if bucket_totals[bucket] > 0
+    }
     s1_metrics["runtime_seconds"] = round(s1_elapsed, 3)
     s1_metrics["ms_per_image"] = round(_safe_div(s1_elapsed * 1000.0, len(s1_paths)), 2)
 
@@ -351,6 +491,11 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     labels = [c["label"] for c in s2["per_class"]]
     cm = s2["confusion_matrix"]
 
+    fpr95 = s1.get("fpr_at_95_recall", {})
+    s1_thr = float(s1.get("threshold", 0.5))
+    s1_temp = float(s1.get("temperature", 1.0))
+    s1_pr_auc = float(s1.get("pr_auc", 0.0))
+
     lines = [
         "# ONNX Model Evaluation Report",
         "",
@@ -359,7 +504,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         f"- **Weights Dir:** `{summary['weights_dir']}`",
         (
             f"- **Validation Split:** `split_grouped_stratified` (`seed={summary['seed']}`, "
-            f"`val_fraction={summary['val_fraction']}`, STURM vehicle-ID grouped to prevent leakage)"
+            f"`val_fraction={summary['val_fraction']}`, STURM vehicle-ID & scene grouped to prevent leakage)"
         ),
         (
             f"- **Input Tensor Contract:** shape `{tuple(contract['shape'])}`, "
@@ -379,14 +524,40 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "| Metric | Value |",
         "|---|---:|",
         f"| Validation Samples | {s1['support']} (Valid: {s1['positive_support']}, NonStreet: {s1['negative_support']}) |",
+        f"| Threshold / Temperature | {s1_thr:.4f} / {s1_temp:.4f} |",
         f"| Accuracy | {s1['accuracy']:.4f} ({s1['accuracy'] * 100:.2f}%) |",
         f"| Precision (`Valid_Street`) | {s1['precision']:.4f} |",
         f"| Recall (`Valid_Street`) | {s1['recall']:.4f} |",
         f"| F1 Score (`Valid_Street`) | {s1['f1']:.4f} |",
+        f"| PR-AUC | {s1_pr_auc:.4f} |",
+        (
+            f"| FPR@95%Recall | {fpr95.get('fpr', 0.0):.4f} "
+            f"(recall={fpr95.get('achieved_recall', 0.0):.4f}, thr={fpr95.get('threshold', 0.5):.4f}) |"
+        ),
         f"| Confusion Counts (TP / FP / TN / FN) | {s1['tp']} / {s1['fp']} / {s1['tn']} / {s1['fn']} |",
         f"| Runtime (CPU ONNX) | {s1['runtime_seconds']:.3f}s ({s1['ms_per_image']:.2f} ms/img) |",
-        "",
-        "## Stage-2 Severity Classifier (`stage2_cbam_resnet50.onnx`)",
+    ]
+
+    ood_slices = s1.get("ood_slice_fpr", {})
+    if ood_slices:
+        lines.extend(
+            [
+                "",
+                "### Stage-1 OOD Negative Slice FPR",
+                "",
+                "| OOD Bucket | Total | False Positives | FPR |",
+                "|---|---:|---:|---:|",
+            ]
+        )
+        for bucket, info in ood_slices.items():
+            lines.append(
+                f"| {bucket} | {info['total']} | {info['fp']} | {info['fpr']:.4f} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## Stage-2 Severity Classifier (`stage2_cbam_resnet50.onnx`)",
         "",
         "| Metric | Value |",
         "|---|---:|",
@@ -400,9 +571,10 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "",
         "### Per-Class Metrics (`L0`–`L3`)",
         "",
-        "| Class | Precision | Recall | F1 | Support | Mean $S_{\\text{vis}}$ |",
-        "|---|---:|---:|---:|---:|---:|",
-    ]
+            "| Class | Precision | Recall | F1 | Support | Mean $S_{\\text{vis}}$ |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+    )
 
     mean_svis = s2.get("mean_s_vis_by_true_class", {})
     for row in s2["per_class"]:

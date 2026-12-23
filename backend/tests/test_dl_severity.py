@@ -159,6 +159,7 @@ class TestDlSeverityPipeline(unittest.TestCase):
             self.assertFalse(gradcam_out.exists())
 
     def test_gradcam_save_overlay_and_onnx_session_contract(self) -> None:
+        from backend.app.ml import relevance_filter
         from backend.app.ml.gradcam import save_gradcam_overlay
         from backend.app.ml.pipeline import classify_street_image
 
@@ -191,6 +192,7 @@ class TestDlSeverityPipeline(unittest.TestCase):
             street_bytes = _make_synthetic_street_jpeg(flooded=True)
             gradcam_out = tmp_path / "onnx_gradcam.jpg"
 
+            relevance_filter._get_onnx_session.cache_clear()
             with patch("onnxruntime.InferenceSession", side_effect=[s1_session, s2_session]):
                 result = classify_street_image(
                     street_bytes,
@@ -211,6 +213,7 @@ class TestDlSeverityPipeline(unittest.TestCase):
             s1_reject.get_inputs.return_value[0].name = "input"
             s1_reject.run.return_value = [np.array([[0.12]], dtype=np.float32)]
             reject_out = tmp_path / "rejected_gradcam.jpg"
+            relevance_filter._get_onnx_session.cache_clear()
             with patch("onnxruntime.InferenceSession", return_value=s1_reject):
                 rejected = classify_street_image(
                     street_bytes,
@@ -221,6 +224,7 @@ class TestDlSeverityPipeline(unittest.TestCase):
             self.assertFalse(reject_out.exists())
 
     def test_onnx_dual_output_cam_and_single_output_fallback(self) -> None:
+        from backend.app.ml import relevance_filter
         from backend.app.ml.gradcam import save_gradcam_overlay
         from backend.app.ml.pipeline import classify_street_image
 
@@ -256,6 +260,7 @@ class TestDlSeverityPipeline(unittest.TestCase):
                 return save_gradcam_overlay(rgb_array, heatmap, out_path, alpha=alpha)
 
             out_3d = tmp_path / "dual_3d.png"
+            relevance_filter._get_onnx_session.cache_clear()
             with (
                 patch("onnxruntime.InferenceSession", side_effect=[_make_s1_session(), s2_dual_3d]),
                 patch("backend.app.ml.pipeline.compute_spatial_saliency") as mock_saliency,
@@ -283,6 +288,7 @@ class TestDlSeverityPipeline(unittest.TestCase):
 
             captured_heatmaps.clear()
             out_4d = tmp_path / "dual_4d.png"
+            relevance_filter._get_onnx_session.cache_clear()
             with (
                 patch("onnxruntime.InferenceSession", side_effect=[_make_s1_session(), s2_dual_4d]),
                 patch("backend.app.ml.pipeline.compute_spatial_saliency") as mock_saliency,
@@ -305,6 +311,7 @@ class TestDlSeverityPipeline(unittest.TestCase):
             s2_single.run.return_value = [np.array([[0.80, 0.10, 0.05, 0.05]], dtype=np.float32)]
 
             out_single = tmp_path / "single.png"
+            relevance_filter._get_onnx_session.cache_clear()
             with (
                 patch("onnxruntime.InferenceSession", side_effect=[_make_s1_session(), s2_single]),
                 patch(
@@ -374,6 +381,109 @@ class TestDlSeverityPipeline(unittest.TestCase):
             self.assertIsNotNone(rejected.rejection_reason)
             self.assertEqual(rejected.gradcam_path, "")
             self.assertFalse(rejected_out.exists())
+
+    def test_decode_rejects_transparent_cutout_and_extreme_aspect_and_applies_exif(self) -> None:
+        from backend.app.ml.relevance_filter import decode_image_rgb, preprocess_for_model
+
+        # 1. RGBA cutout (>15% pixels with alpha < 250) must be rejected
+        rgba = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(rgba)
+        draw.rectangle([40, 40, 160, 160], fill=(180, 120, 60, 255))
+        buf_rgba = io.BytesIO()
+        rgba.save(buf_rgba, format="PNG")
+        arr_rgba, reason_rgba = decode_image_rgb(buf_rgba.getvalue())
+        self.assertIsNone(arr_rgba)
+        self.assertIn("transparent", reason_rgba.lower())
+
+        # 2. Extreme aspect ratio banner (1200x200 -> 6.0 > 4.0) must be rejected
+        banner = np.full((200, 1200, 3), 80, dtype=np.uint8)
+        banner[:, ::2] = 180
+        arr_banner, reason_banner = decode_image_rgb(_make_jpeg_bytes(banner))
+        self.assertIsNone(arr_banner)
+        self.assertIn("aspect", reason_banner.lower())
+
+        # 3. EXIF Orientation=6 (90 CW stored portrait as 160x100 rotated -> 100x160 displayed)
+        base = Image.new("RGB", (160, 100), (120, 140, 160))
+        ImageDraw.Draw(base).rectangle([0, 0, 160, 50], fill=(40, 60, 80))
+        exif = base.getexif()
+        exif[274] = 6
+        buf_exif = io.BytesIO()
+        base.save(buf_exif, format="JPEG", exif=exif)
+        arr_exif, reason_exif = decode_image_rgb(buf_exif.getvalue())
+        self.assertIsNotNone(arr_exif, msg=reason_exif)
+        self.assertEqual(arr_exif.shape[:2], (160, 100))
+
+        # 4. Aspect-preserving pad produces black borders and [0, 1] float32 (1, 224, 224, 3)
+        wide = np.full((100, 200, 3), 200, dtype=np.uint8)
+        tensor = preprocess_for_model(wide)
+        self.assertEqual(tensor.shape, (1, 224, 224, 3))
+        self.assertEqual(tensor.dtype, np.float32)
+        self.assertAlmostEqual(float(tensor[0, 0, 0, 0]), 0.0, places=5)
+        self.assertGreater(float(tensor[0, 112, 112, 0]), 0.7)
+
+    def test_validate_upload_uses_metadata_calibration_and_cached_onnx_session(self) -> None:
+        import json
+        from backend.app.ml import relevance_filter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            (wdir / "stage1_relevance.onnx").write_bytes(b"fake-onnx")
+            (wdir / "model_metadata.json").write_text(
+                json.dumps({"stage1_threshold": 0.75, "stage1_temperature": 2.0}),
+                encoding="utf-8",
+            )
+            relevance_filter._get_onnx_session.cache_clear()
+
+            mock_session = MagicMock()
+            mock_session.get_inputs.return_value = [MagicMock(name="input_0")]
+            mock_session.get_inputs.return_value[0].name = "input_0"
+            # Raw prob 0.73 -> logit ~0.9946 -> /2.0 = 0.4973 -> sigmoid ~0.6218 < 0.75 -> reject
+            mock_session.run.return_value = [np.array([[0.73]], dtype=np.float32)]
+
+            street_bytes = _make_synthetic_street_jpeg(flooded=True)
+            with patch("backend.app.ml.relevance_filter.ort.InferenceSession", return_value=mock_session) as ctor:
+                ok1, reason1 = relevance_filter.validate_upload(street_bytes, weights_dir=wdir)
+                ok2, _ = relevance_filter.validate_upload(street_bytes, weights_dir=wdir)
+                self.assertEqual(ctor.call_count, 1)
+
+            self.assertFalse(ok1)
+            self.assertIn("rejected", reason1.lower())
+            self.assertFalse(ok2)
+
+    def test_pipeline_rejects_transparent_cutout_without_running_stage2_or_writing_gradcam(self) -> None:
+        from backend.app.ml.pipeline import classify_street_image
+
+        rgba = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        ImageDraw.Draw(rgba).rectangle([50, 50, 150, 150], fill=(210, 160, 90, 255))
+        buf = io.BytesIO()
+        rgba.save(buf, format="PNG")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gradcam_out = Path(tmp) / "cutout_cam.png"
+            res = classify_street_image(buf.getvalue(), gradcam_out, weights_dir=Path(tmp))
+
+            self.assertFalse(res.is_valid)
+            self.assertIn("transparent", (res.rejection_reason or "").lower())
+            self.assertEqual(res.gradcam_path, "")
+            self.assertFalse(gradcam_out.exists())
+
+    def test_pipeline_wires_settings_stage1_threshold_when_weights_dir_is_none(self) -> None:
+        from backend.app.config import Settings
+        from backend.app.ml.pipeline import classify_street_image
+
+        street_bytes = _make_synthetic_street_jpeg(flooded=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mock_settings = Settings(weights_dir=tmp_path, stage1_threshold=0.88)
+            gradcam_out = tmp_path / "cam.png"
+            with (
+                patch("backend.app.ml.pipeline.get_settings", return_value=mock_settings),
+                patch("backend.app.ml.pipeline.validate_upload", return_value=(False, "rejected")) as mock_val,
+            ):
+                res = classify_street_image(street_bytes, gradcam_out)
+
+            self.assertFalse(res.is_valid)
+            mock_val.assert_called_once_with(street_bytes, weights_dir=tmp_path, threshold=0.88)
 
 
 if __name__ == "__main__":

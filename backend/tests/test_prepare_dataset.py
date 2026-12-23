@@ -122,6 +122,54 @@ class TestPrepareColabDataset(unittest.TestCase):
                 self.assertTrue(any(n.startswith("Invalid/NonStreet/indoor_") for n in names))
                 self.assertTrue(any(n.startswith("L3_Severe/sturm_") for n in names))
 
+    def test_stages_five_ood_negative_buckets_dark_streets_and_deduplicates_bytes(self) -> None:
+        from backend.scripts.prepare_colab_dataset import prepare_dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ood_dir = tmp_path / "ood_negatives"
+            for idx, bucket in enumerate(("indoor", "nature", "cutout", "object", "bucket", "screenshot")):
+                bdir = ood_dir / bucket
+                bdir.mkdir(parents=True)
+                img_bytes = _make_jpeg_bytes(color=(30 + idx * 35, 60, 120), size=(64, 64))
+                (bdir / f"sample_{idx}.jpg").write_bytes(img_bytes)
+            # Duplicate byte payload inside nature should be deduplicated
+            dup_bytes = _make_jpeg_bytes(color=(65, 60, 120), size=(64, 64))
+            (ood_dir / "nature" / "sample_dup.jpg").write_bytes(dup_bytes)
+
+            dark_dir = tmp_path / "dark_streets"
+            (dark_dir / "L0_Dry").mkdir(parents=True)
+            (dark_dir / "L0_Dry" / "rain_road_01.jpg").write_bytes(
+                _make_jpeg_bytes(color=(35, 40, 48), size=(64, 64))
+            )
+            (dark_dir / "L1_Low").mkdir(parents=True)
+            (dark_dir / "L1_Low" / "night_road_01.jpg").write_bytes(
+                _make_jpeg_bytes(color=(25, 28, 35), size=(64, 64))
+            )
+
+            out_dir = tmp_path / "out_ds"
+            res = prepare_dataset(
+                flooded_cars_dir=None,
+                alley_flood_dir=None,
+                parquet_path=None,
+                output_dir=out_dir,
+                ood_negatives_dir=ood_dir,
+                dark_street_dir=dark_dir,
+                deduplicate=True,
+            )
+
+            self.assertEqual(res["counts"]["Invalid/NonStreet"], 6)
+            self.assertEqual(res["counts"]["L0_Dry"], 1)
+            self.assertEqual(res["counts"]["L1_Low"], 1)
+            self.assertGreaterEqual(res["dedup_skipped"], 1)
+            self.assertEqual(
+                res["ood_bucket_counts"],
+                {"indoor": 1, "nature": 1, "cutout": 1, "object": 1, "bucket": 1, "screenshot": 1},
+            )
+            summary_text = (out_dir / "DATASET_SUMMARY.txt").read_text(encoding="utf-8")
+            self.assertIn("Deduplicated Skipped:", summary_text)
+            self.assertIn("OOD Negative Buckets:", summary_text)
+
 
 if __name__ == "__main__":
     unittest.main()

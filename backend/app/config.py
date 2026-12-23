@@ -30,13 +30,17 @@ class Settings:
     )
     risk_moderate_threshold: float = 0.35
     risk_severe_threshold: float = 0.65
+    stage1_threshold: float | None = None
 
 
 def get_settings() -> Settings:
     """Return Settings with optional environment variable path overrides."""
+    raw_stage1_threshold = os.getenv("WATERLOGGING_STAGE1_THRESHOLD", "").strip()
+    stage1_threshold = float(raw_stage1_threshold) if raw_stage1_threshold else None
     return Settings(
         db_path=Path(os.getenv("WATERLOGGING_DB_PATH", str(BASE_DIR / "data" / "waterlogging.db"))),
         upload_dir=Path(os.getenv("WATERLOGGING_UPLOAD_DIR", str(BASE_DIR / "data" / "uploads"))),
         gradcam_dir=Path(os.getenv("WATERLOGGING_GRADCAM_DIR", str(BASE_DIR / "data" / "gradcam"))),
         weights_dir=Path(os.getenv("WATERLOGGING_WEIGHTS_DIR", str(BASE_DIR / "models" / "weights"))),
+        stage1_threshold=stage1_threshold,
     )

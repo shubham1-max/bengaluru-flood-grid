@@ -395,6 +395,32 @@ class TestWaterloggingAPI(unittest.TestCase):
         self.assertAlmostEqual(segments["seg-cell-a2"]["latest_risk_score"], 0.30, places=4)
         self.assertEqual(segments["seg-cell-a2"]["latest_risk_level"], "Low")
 
+    def test_post_incident_rejects_transparent_cutout_and_extreme_banner_with_422(self) -> None:
+        from PIL import ImageDraw
+
+        rgba = Image.new("RGBA", (240, 240), (0, 0, 0, 0))
+        ImageDraw.Draw(rgba).rectangle([60, 60, 180, 180], fill=(210, 160, 90, 255))
+        buf_png = io.BytesIO()
+        rgba.save(buf_png, format="PNG")
+        resp_cutout = self.client.post(
+            "/api/incidents",
+            data={"lat": "12.9716", "lon": "77.5946"},
+            files={"image": ("cutout.png", buf_png.getvalue(), "image/png")},
+        )
+        self.assertEqual(resp_cutout.status_code, 422)
+        self.assertIn("transparent", resp_cutout.json()["detail"].lower())
+
+        banner_arr = np.full((150, 900, 3), 90, dtype=np.uint8)
+        banner_arr[:, ::2] = 170
+        buf_banner = io.BytesIO()
+        Image.fromarray(banner_arr, mode="RGB").save(buf_banner, format="JPEG")
+        resp_banner = self.client.post(
+            "/api/incidents",
+            data={"lat": "12.9716", "lon": "77.5946"},
+            files={"image": ("banner.jpg", buf_banner.getvalue(), "image/jpeg")},
+        )
+        self.assertEqual(resp_banner.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

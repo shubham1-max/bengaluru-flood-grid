@@ -124,9 +124,15 @@ def classify_street_image(
     weights_dir: Path | None = None,
 ) -> SeverityResult:
     """Run Stage-1 relevance gate, Stage-2 severity classifier, and Grad-CAM export."""
-    resolved_dir = weights_dir if weights_dir is not None else get_settings().weights_dir
+    settings = get_settings()
+    resolved_dir = weights_dir if weights_dir is not None else settings.weights_dir
+    configured_threshold = settings.stage1_threshold if weights_dir is None else None
 
-    is_valid, reason = validate_upload(image_bytes, weights_dir=resolved_dir)
+    is_valid, reason = validate_upload(
+        image_bytes,
+        weights_dir=resolved_dir,
+        threshold=configured_threshold,
+    )
     if not is_valid:
         return SeverityResult(
             is_valid=False,

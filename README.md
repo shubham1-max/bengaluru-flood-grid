@@ -104,7 +104,7 @@ pip install onnxruntime
 .\.venv\Scripts\python.exe -m unittest discover -s backend/tests -v
 
 # Start FastAPI server
-.\.venv\Scripts\uvicorn.exe backend.app.main:app --reload --port 8000
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --port 8000
 ```
 
 *(Note: `backend\requirements-ml.txt` is only needed on Python 3.11/3.12 when loading `.keras` weights directly with TensorFlow.)*
