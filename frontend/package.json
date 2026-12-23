@@ -10,10 +10,19 @@
     "test": "vitest"
   },
   "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@gsap/react": "^2.1.2",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "gsap": "^3.15.1",
     "lucide-react": "^0.468.0",
     "maplibre-gl": "^6.21.0",
+    "motion": "^15.0.1",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-router": "^7.18.7",
+    "tailwind-merge": "^3.7.3",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

@@ -108,7 +108,8 @@ vi.mock("maplibre-gl", () => {
   return { Map, Popup, setWorkerUrl };
 });
 
-import App from "../App";
+import { MemoryRouter } from "react-router";
+import App, { AppRoutes } from "../App";
 import CommuterAdvisory from "../components/CommuterAdvisory";
 import FloodMap, { LOCALITIES, PRESETS, SATELLITE_STYLE } from "../components/FloodMap";
 import GradCamModal from "../components/GradCamModal";
@@ -211,6 +212,7 @@ const MOCK_HOTSPOTS = [
 describe("Waterlogging GIS Dashboard", () => {
   beforeEach(() => {
     maplibreMocks.instances.length = 0;
+    window.history.replaceState(null, "", "/");
     Object.defineProperty(window, "innerWidth", {
       writable: true,
       configurable: true,
@@ -384,17 +386,18 @@ describe("Waterlogging GIS Dashboard", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<App />);
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
 
     const badge = await screen.findByTestId("model-mode-badge");
     expect(badge).toHaveTextContent("ML: CBAM-ResNet50 ONNX");
 
-    const bbmpTab = screen.queryByRole("tab", { name: /BBMP Dispatch/i });
-    if (bbmpTab) {
-      fireEvent.click(bbmpTab);
-    }
+    fireEvent.click(screen.getByRole("link", { name: /04 OPS/i }));
 
-    const refreshWeatherBtn = screen.getByRole("button", { name: /Refresh Live Weather Risk/i });
+    const refreshWeatherBtn = await screen.findByRole("button", { name: /Refresh Live Weather Risk/i });
     fireEvent.click(refreshWeatherBtn);
 
     await waitFor(() => {
@@ -606,7 +609,7 @@ describe("Waterlogging GIS Dashboard", () => {
     rerender(<></>);
   });
 
-  it("test_maplibre_click_priority_and_drawer_aware_fitbounds", async () => {
+  it("test_maplibre_click_priority_and_route_navigation", async () => {
     const fetchMock = vi.fn((url) => {
       const target = String(url);
       if (target.includes("/api/map/geojson")) {
@@ -622,33 +625,32 @@ describe("Waterlogging GIS Dashboard", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<App />);
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
     await screen.findByTestId("model-mode-badge");
 
-    const mapInstance = maplibreMocks.instances[0];
+    const mapInstance = maplibreMocks.instances.at(-1);
     act(() => {
       mapInstance.trigger("style.load");
     });
 
-    // Verify both drawer tabs stay mounted with hidden/aria-hidden on inactive tab
-    const advisoryTab = screen.getByRole("tab", { name: /Advisory & Incidents/i });
-    const bbmpTab = screen.getByRole("tab", { name: /BBMP Dispatch/i });
-    expect(advisoryTab).toHaveAttribute("aria-selected", "true");
-    expect(bbmpTab).toHaveAttribute("aria-selected", "false");
+    // Layout D navbar has 4 focused routes and no blocking left telemetry drawer
+    expect(document.getElementById("telemetry-drawer")).toBeNull();
+    expect(screen.getByRole("link", { name: /01 MAP/i })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: /02 RADAR/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /03 PIN/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /04 OPS/i })).toBeInTheDocument();
 
-    const panels = document.querySelectorAll('[role="tabpanel"]');
-    expect(panels).toHaveLength(2);
-    expect(panels[0]).not.toHaveAttribute("hidden");
-    expect(panels[1]).toHaveAttribute("hidden");
-    expect(panels[1]).toHaveAttribute("aria-hidden", "true");
-
-    // Clicking map when pickLocationMode is false does NOT open ReportModal or mutate pickedCoords
+    // Clicking map when pickLocationMode is false does NOT open modal or navigate
     act(() => {
       mapInstance.trigger("click", { lngLat: { lng: 77.61, lat: 12.93 }, originalEvent: {} });
     });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Clicking an incident marker opens GradCamModal without mutating pickedCoords
+    // Clicking an incident marker opens global GradCamModal cleanly
     const incidentProps = MOCK_GEOJSON.incidents.features[0].properties;
     const sharedEvent = {};
     act(() => {
@@ -668,58 +670,45 @@ describe("Waterlogging GIS Dashboard", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Segment selection uses drawer-aware padding (left: 460 when desktop drawer open)
-    fireEvent.click(bbmpTab);
-    expect(panels[1]).not.toHaveAttribute("hidden");
-    expect(panels[0]).toHaveAttribute("hidden");
+    // Interactive 2D Flood Depth Caliper presets update readout
+    fireEvent.click(screen.getByRole("button", { name: /^38cm$/i }));
+    expect(screen.getByText(/L3 · SEVERE \(>30 cm\)/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Silk Board Junction" }));
-    expect(mapInstance.fitBounds).toHaveBeenCalledWith(
-      [
-        [77.6205, 12.9172],
-        [77.625, 12.9181],
-      ],
-      expect.objectContaining({
-        padding: { left: 460, top: 140, bottom: 80, right: 80 },
-        maxZoom: 15.8,
-      })
-    );
-
-    // Escape closes drawer when no modal is open
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(document.getElementById("telemetry-drawer")).toBeNull();
-
-    // Selecting segment again with drawer closed uses left: 40 padding
-    mapInstance.fitBounds.mockClear();
-    act(() => {
-      mapInstance.triggerLayer("click", "waterlogging-segments-layer", {
-        features: [{ properties: { id: "seg-silk-board" } }],
-        originalEvent: {},
-      });
-    });
-    expect(mapInstance.fitBounds).toHaveBeenCalledWith(
-      expect.any(Array),
-      expect.objectContaining({
-        padding: { left: 40, top: 140, bottom: 80, right: 80 },
-        maxZoom: 15.8,
-      })
-    );
-
-    // Pick location mode emits coords on map click and re-opens ReportModal
+    // Report CTA routes to /report; Pick Pin routes to /?pick=1; map click returns to /report with coords
     fireEvent.click(screen.getByRole("button", { name: /Report Waterlogging/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Pick Pin on Map/i }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const pickBtn = await screen.findByRole("button", { name: /Pick Pin on Map/i });
+    fireEvent.click(pickBtn);
 
+    const pickMap = maplibreMocks.instances.at(-1);
     act(() => {
-      mapInstance.trigger("click", { lngLat: { lng: 77.6345, lat: 12.9456 }, originalEvent: {} });
+      pickMap.trigger("style.load");
+      pickMap.trigger("click", { lngLat: { lng: 77.6345, lat: 12.9456 }, originalEvent: {} });
     });
-    const reportDialog = await screen.findByRole("dialog");
-    expect(reportDialog).toHaveTextContent(/Report Street Waterlogging/i);
-    expect(screen.getByLabelText(/Latitude/i)).toHaveValue(12.9456);
+
+    expect(await screen.findByLabelText(/Latitude/i)).toHaveValue(12.9456);
     expect(screen.getByLabelText(/Longitude/i)).toHaveValue(77.6345);
+
+    // Selecting Silk Board on /dispatch routes to /?seg=seg-silk-board and triggers map fitBounds
+    fireEvent.click(screen.getByRole("link", { name: /04 OPS/i }));
+    const silkBoardBtn = await screen.findByRole("button", { name: "Silk Board Junction" });
+    fireEvent.click(silkBoardBtn);
+
+    await waitFor(() => {
+      const latestMap = maplibreMocks.instances.at(-1);
+      expect(latestMap.fitBounds).toHaveBeenCalledWith(
+        [
+          [77.6205, 12.9172],
+          [77.625, 12.9181],
+        ],
+        expect.objectContaining({
+          padding: { left: 40, top: 140, bottom: 80, right: 80 },
+          maxZoom: 15.8,
+        })
+      );
+    });
   });
 
-  it("test_responsive_drawer_starts_closed_on_mobile_viewport", () => {
+  it("test_responsive_navbar_drawer_starts_closed_on_mobile_viewport", () => {
     const fetchMock = vi.fn(() => Promise.resolve({ ok: true, json: async () => ({}) }));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -729,17 +718,22 @@ describe("Waterlogging GIS Dashboard", () => {
       value: 390,
     });
 
-    render(<App />);
-    expect(document.getElementById("telemetry-drawer")).toBeNull();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
+    expect(screen.queryByRole("navigation", { name: /Mobile navigation/i })).toBeNull();
 
-    const toggleBtn = screen.getByRole("button", { name: /Advisory & BBMP/i });
+    const toggleBtn = screen.getByRole("button", { name: /Open navigation menu/i });
     expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggleBtn);
-    expect(document.getElementById("telemetry-drawer")).toBeInTheDocument();
+    const mobileNav = screen.getByRole("navigation", { name: /Mobile navigation/i });
+    expect(mobileNav).toBeInTheDocument();
     expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("test_keyboard_incident_chip_and_satellite_hud_contrast_contract", async () => {
+  it("test_keyboard_incident_card_and_satellite_hud_contrast_contract", async () => {
     const fetchMock = vi.fn((url) => {
       const target = String(url);
       if (target.includes("/api/map/geojson")) {
@@ -755,28 +749,30 @@ describe("Waterlogging GIS Dashboard", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const { container } = render(<App />);
+    const { container } = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
     await screen.findByTestId("model-mode-badge");
 
-    // Keyboard-accessible incident chip inside Advisory & Incidents opens GradCamModal
-    const chipBtn = await screen.findByRole("button", { name: /#101 · Severe \/ High/i });
-    fireEvent.click(chipBtn);
+    // Keyboard-accessible Grad-CAM audit button on incident #101 card opens Template F GradCamModal
+    const auditBtn = await screen.findByRole("button", { name: /Grad-CAM Audit/i });
+    fireEvent.click(auditBtn);
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent(/Incident #101/i);
-    expect(dialog.className).toContain("bg-white");
+    expect(dialog.className).toContain("bg-[#FFFFFF]");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // backdrop-blur-md is restricted solely to the segmented style pills container
-    const blurElements = container.querySelectorAll(".backdrop-blur-md");
-    expect(blurElements).toHaveLength(1);
-    expect(blurElements[0]).toHaveAttribute("aria-label", "Map style presets");
-
-    // Switching to Satellite switches floating HUD to bg-slate-950/92 while Drawer stays bg-white/95
-    fireEvent.click(screen.getByRole("button", { name: /Satellite/i }));
+    // Navbar stays solid Swiss Brutalist Chalk while switching map basemap to Satellite toggles dark HUD
     const header = container.querySelector("header");
-    expect(header.className).toContain("bg-slate-950/92");
-    expect(screen.getByTestId("map-coordinates-readout").className).toContain("bg-slate-950/92");
-    expect(document.getElementById("telemetry-drawer").className).toContain("bg-white/95");
+    expect(header.className).toContain("bg-[#FAF8F2]");
+
+    fireEvent.click(screen.getByRole("button", { name: /Satellite/i }));
+    const heroSection = container.querySelector('section[data-map-theme="dark"]');
+    expect(heroSection).toBeInTheDocument();
+    expect(screen.getByTestId("map-coordinates-readout").className).toContain("bg-[#09090B]/92");
+    expect(screen.getByRole("group", { name: /Map style presets/i }).className).toContain("bg-[#09090B]/92");
   });
 });

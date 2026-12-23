@@ -83,7 +83,7 @@ export function Dialog({
           onClose?.();
         }
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/70 p-4"
     >
       <div
         ref={dialogRef}
@@ -91,18 +91,18 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={title ? resolvedTitleId : undefined}
         aria-describedby={description ? resolvedDescriptionId : undefined}
-        className={`w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto bg-white text-slate-900 rounded-xl border border-slate-300 shadow-xl ${className}`.trim()}
+        className={`w-full ${maxWidthClass} max-h-[90vh] overflow-y-auto rounded-[2px] border-2 border-[#09090B] bg-[#FFFFFF] text-[#09090B] shadow-[6px_6px_0px_#09090B] ${className}`.trim()}
         {...props}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b-2 border-[#09090B] bg-[#FAF8F2] px-5 py-4">
           <div className="min-w-0">
             {title ? (
-              <h2 id={resolvedTitleId} className="text-base font-bold text-slate-900 leading-snug">
+              <h2 id={resolvedTitleId} className="font-display text-base font-extrabold leading-snug text-[#09090B]">
                 {title}
               </h2>
             ) : null}
             {description ? (
-              <p id={resolvedDescriptionId} className="mt-1 text-xs text-slate-700 leading-relaxed">
+              <p id={resolvedDescriptionId} className="mt-1 text-xs leading-relaxed text-[#47474E]">
                 {description}
               </p>
             ) : null}
@@ -117,7 +117,7 @@ export function Dialog({
                 onClose?.();
               }
             }}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-900 cursor-pointer transition-colors enabled:hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border-2 border-[#09090B] bg-[#FFFFFF] text-[#09090B] shadow-[2px_2px_0px_#09090B] transition-colors enabled:hover:bg-[#FACC15] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#09090B] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <X size={18} aria-hidden="true" />
           </button>

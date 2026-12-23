@@ -80,7 +80,7 @@ export default function GradCamModal({ incident, onClose }) {
       titleId="gradcam-modal-title"
       closeLabel="Close Grad-CAM modal"
       title={
-        <span className="tabular-nums">
+        <span className="font-mono-num">
           Incident #{incident?.id ?? "—"} · Explainability Inspection
         </span>
       }
@@ -93,62 +93,62 @@ export default function GradCamModal({ incident, onClose }) {
             <Badge
               variant={sev.variant}
               data-testid="gradcam-severity-badge"
-              className="px-2.5 py-1 text-sm"
+              className="px-2.5 py-1 text-xs"
             >
               <SeverityIcon size={15} aria-hidden="true" />
               <span>{sev.label}</span>
             </Badge>
 
-            <Badge variant={riskVariant} className="px-2.5 py-1 text-sm">
+            <Badge variant={riskVariant} className="px-2.5 py-1 text-xs">
               AHP Risk: {riskLevel} ({formatScore(incident.risk_score)})
             </Badge>
           </div>
 
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <figure className="m-0 overflow-hidden rounded-lg border border-slate-300 bg-[#F8FAFC]">
+            <figure className="m-0 overflow-hidden rounded-[2px] border-2 border-[#09090B] bg-[#FAF8F2] shadow-[3px_3px_0px_#09090B]">
               <img
                 src={incident.image_url}
                 alt={`Original street photo for incident ${incident.id ?? ""}`}
                 width={400}
                 height={260}
-                className="block h-56 w-full bg-slate-200 object-cover"
+                className="block h-56 w-full bg-[#F1EFE6] object-cover"
               />
-              <figcaption className="border-t border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800">
+              <figcaption className="border-t-2 border-[#09090B] bg-[#FFFFFF] px-3 py-2 font-mono-num text-[11px] font-semibold uppercase tracking-wide text-[#09090B]">
                 Original Citizen Upload
               </figcaption>
             </figure>
 
-            <figure className="m-0 overflow-hidden rounded-lg border border-slate-300 bg-[#F8FAFC]">
+            <figure className="m-0 overflow-hidden rounded-[2px] border-2 border-[#09090B] bg-[#FAF8F2] shadow-[3px_3px_0px_#09090B]">
               <img
                 src={incident.gradcam_url}
                 alt={`Grad-CAM heatmap overlay for incident ${incident.id ?? ""}`}
                 width={400}
                 height={260}
-                className="block h-56 w-full bg-slate-200 object-cover"
+                className="block h-56 w-full bg-[#F1EFE6] object-cover"
               />
-              <figcaption className="border-t border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800">
+              <figcaption className="border-t-2 border-[#09090B] bg-[#FACC15] px-3 py-2 font-mono-num text-[11px] font-semibold uppercase tracking-wide text-[#09090B]">
                 Grad-CAM Flood Saliency Overlay
               </figcaption>
             </figure>
           </div>
 
-          <dl className="m-0 grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 sm:grid-cols-3 tabular-nums">
+          <dl className="m-0 grid grid-cols-1 gap-3 rounded-[2px] border-2 border-[#09090B] bg-[#FAF8F2] p-3.5 sm:grid-cols-3 font-mono-num">
             <div>
-              <dt className="text-xs font-semibold text-slate-700">Visual Severity Score (S_vis)</dt>
-              <dd className="mt-0.5 text-base font-bold text-slate-900">
+              <dt className="text-[11px] font-semibold uppercase text-[#47474E]">Visual Severity Score (S_vis)</dt>
+              <dd className="mt-1 text-base font-bold text-[#09090B]">
                 {formatScore(incident.visual_score)}
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-semibold text-slate-700">Fused AHP Risk Score (R)</dt>
-              <dd className="mt-0.5 text-base font-bold text-slate-900">
+              <dt className="text-[11px] font-semibold uppercase text-[#47474E]">Fused AHP Risk Score (R)</dt>
+              <dd className="mt-1 text-base font-bold text-[#9F1239]">
                 {formatScore(incident.risk_score)} ({riskLevel})
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-semibold text-slate-700">OSM Road Snap Distance</dt>
-              <dd className="mt-0.5 flex items-center gap-1 text-sm font-semibold text-slate-900">
-                <MapPin size={14} aria-hidden="true" className="shrink-0 text-[#0F4C81]" />
+              <dt className="text-[11px] font-semibold uppercase text-[#47474E]">OSM Road Snap Distance</dt>
+              <dd className="mt-1 flex items-center gap-1 text-xs font-semibold text-[#09090B]">
+                <MapPin size={14} aria-hidden="true" className="shrink-0 text-[#9F1239]" />
                 <span>{formatDistance(incident.snap_distance_m, incident.snapped)}</span>
               </dd>
             </div>

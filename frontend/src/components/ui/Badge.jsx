@@ -1,23 +1,23 @@
 const BASE_CLASSES =
-  "inline-flex items-center gap-1.5 border px-2 py-0.5 text-xs font-bold leading-tight tabular-nums whitespace-nowrap";
+  "items-center gap-1.5 border-[1.5px] border-[#09090B] px-2 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-wide leading-tight tabular-nums whitespace-nowrap";
 
 const VARIANT_CLASSES = {
-  dry: "bg-[#F1F5F9] text-[#334155] border-[#CBD5E1]",
-  L0: "bg-[#F1F5F9] text-[#334155] border-[#CBD5E1]",
-  low: "bg-[#F0FDF4] text-[#15803D] border-[#86EFAC]",
-  L1: "bg-[#F0FDF4] text-[#15803D] border-[#86EFAC]",
-  moderate: "bg-[#FFFBEB] text-[#B45309] border-[#FCD34D]",
-  L2: "bg-[#FFFBEB] text-[#B45309] border-[#FCD34D]",
-  severe: "bg-[#FEF2F2] text-[#B91C1C] border-[#FCA5A5]",
-  L3: "bg-[#FEF2F2] text-[#B91C1C] border-[#FCA5A5]",
-  onnx: "bg-[#EFF6FF] text-[#0F4C81] border-[#0F4C81]",
-  fallback: "bg-[#FFFBEB] text-[#92400E] border-[#B45309]",
-  neutral: "bg-[#F1F5F9] text-[#0F172A] border-[#CBD5E1]",
+  dry: "bg-[#F1EFE6] text-[#09090B]",
+  L0: "bg-[#F1EFE6] text-[#09090B]",
+  low: "bg-[#DCFCE7] text-[#166534]",
+  L1: "bg-[#DCFCE7] text-[#166534]",
+  moderate: "bg-[#FEF3C7] text-[#92400E]",
+  L2: "bg-[#FEF3C7] text-[#92400E]",
+  severe: "bg-[#9F1239] text-[#FFFFFF]",
+  L3: "bg-[#9F1239] text-[#FFFFFF]",
+  onnx: "bg-[#FACC15] text-[#09090B]",
+  fallback: "bg-[#FEF3C7] text-[#92400E]",
+  neutral: "bg-[#FAF8F2] text-[#09090B]",
 };
 
 const SHAPE_CLASSES = {
-  md: "rounded-md",
-  full: "rounded-full",
+  md: "rounded-[3px]",
+  full: "rounded-[3px]",
 };
 
 export function Badge({
@@ -28,12 +28,14 @@ export function Badge({
   ...props
 }) {
   const variantClass = VARIANT_CLASSES[variant] ?? VARIANT_CLASSES.neutral;
+  const hasExplicitDisplay = /\b(hidden|block|inline-block|flex|inline-flex|grid)\b/.test(className);
+  const displayClass = hasExplicitDisplay ? "" : "inline-flex";
   const hasExplicitRadius = /\brounded(-|$)/.test(className);
   const shapeClass = hasExplicitRadius ? "" : (SHAPE_CLASSES[shape] ?? SHAPE_CLASSES.md);
 
   return (
     <span
-      className={`${BASE_CLASSES} ${variantClass} ${shapeClass} ${className}`.trim()}
+      className={`${displayClass} ${BASE_CLASSES} ${variantClass} ${shapeClass} ${className}`.trim()}
       {...props}
     >
       {children}

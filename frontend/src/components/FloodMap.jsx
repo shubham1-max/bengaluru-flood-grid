@@ -680,18 +680,18 @@ export default function FloodMap({
 
   const isDarkHud = Boolean(PRESETS[activePreset]?.dark);
   const hudSurfaceClass = isDarkHud
-    ? "bg-slate-950/92 text-slate-100 border-slate-700"
-    : "bg-white/95 text-slate-900 border-slate-300";
+    ? "bg-[#09090B]/92 text-[#FAF8F2] border-2 border-[#FACC15] shadow-[3px_3px_0px_#FACC15]"
+    : "bg-[#FAF8F2] text-[#09090B] border-2 border-[#09090B] shadow-[3px_3px_0px_#09090B]";
   const hudBtnClass = isDarkHud
-    ? "bg-slate-950/92 text-slate-100 border-slate-700 hover:bg-slate-800"
-    : "bg-white/95 text-slate-900 border-slate-300 hover:bg-slate-100";
+    ? "bg-[#09090B]/92 text-[#FAF8F2] border-2 border-[#FACC15] shadow-[2px_2px_0px_#FACC15] hover:bg-[#18181B]"
+    : "bg-[#FAF8F2] text-[#09090B] border-2 border-[#09090B] shadow-[2px_2px_0px_#09090B] hover:bg-[#FACC15]";
   const hudSelectClass = isDarkHud
-    ? "bg-slate-900 text-slate-100 border-slate-700"
-    : "bg-white text-slate-900 border-slate-300";
+    ? "bg-[#18181B] text-[#FAF8F2] border-[1.5px] border-[#FACC15]"
+    : "bg-[#FFFFFF] text-[#09090B] border-[1.5px] border-[#09090B]";
 
   return (
     <section
-      className="relative h-full w-full"
+      className="relative h-full w-full overflow-hidden"
       aria-labelledby="map-section-title"
       data-map-theme={isDarkHud ? "dark" : "light"}
     >
@@ -701,7 +701,7 @@ export default function FloodMap({
 
       <div
         ref={containerRef}
-        className={`fixed inset-0 z-0 h-screen w-screen bg-[#E2E8F0] [&_.maplibregl-ctrl-bottom-right]:!right-16 [&_.maplibregl-ctrl-bottom-right]:!bottom-2.5 ${
+        className={`relative h-full w-full bg-[#E2E8F0] [&_.maplibregl-ctrl-bottom-right]:!right-16 [&_.maplibregl-ctrl-bottom-right]:!bottom-2.5 ${
           pickLocationMode ? "cursor-crosshair" : ""
         }`}
         role="region"
@@ -710,11 +710,11 @@ export default function FloodMap({
       />
 
       <div
-        className="pointer-events-none fixed bottom-16 left-3 right-16 z-20 flex flex-wrap items-center gap-2 lg:bottom-auto lg:left-auto lg:right-4 lg:top-28 lg:justify-end"
+        className="pointer-events-none absolute right-3 top-3 z-20 flex flex-wrap items-center justify-end gap-2"
         aria-label="3D Map style and locality controls"
       >
         <div
-          className={`pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-full border p-1 shadow-md backdrop-blur-md ${hudSurfaceClass}`}
+          className={`pointer-events-auto inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-[4px] p-1 ${hudSurfaceClass}`}
           role="group"
           aria-label="Map style presets"
         >
@@ -726,12 +726,12 @@ export default function FloodMap({
                 type="button"
                 aria-pressed={isActive}
                 onClick={() => handlePresetSelect(key)}
-                className={`min-h-8 cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-1 ${
+                className={`min-h-8 cursor-pointer rounded-[2px] px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#09090B] focus-visible:ring-offset-1 ${
                   isActive
-                    ? "bg-[#0F4C81] text-white"
+                    ? "bg-[#FACC15] text-[#09090B] border border-[#09090B]"
                     : isDarkHud
-                      ? "bg-transparent text-slate-200 hover:bg-slate-800"
-                      : "bg-transparent text-slate-800 hover:bg-slate-100"
+                      ? "bg-transparent text-[#FAF8F2] hover:bg-[#18181B]"
+                      : "bg-transparent text-[#09090B] hover:bg-[#F1EFE6]"
                 }`}
               >
                 {cfg.label}
@@ -741,11 +741,11 @@ export default function FloodMap({
         </div>
 
         <div
-          className={`pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-xl border px-2.5 py-1 shadow-md ${hudSurfaceClass}`}
+          className={`pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-[4px] px-2.5 py-1 ${hudSurfaceClass}`}
         >
           <label
             htmlFor="locality-select"
-            className={`text-xs font-semibold ${isDarkHud ? "text-slate-200" : "text-slate-700"}`}
+            className={`font-mono text-[11px] font-semibold uppercase ${isDarkHud ? "text-[#FACC15]" : "text-[#09090B]"}`}
           >
             Locality
           </label>
@@ -754,7 +754,7 @@ export default function FloodMap({
             aria-label="Fly to locality"
             value={activeLocality}
             onChange={handleLocalitySelect}
-            className={`min-h-8 max-w-[170px] sm:max-w-[220px] rounded-md border px-2 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] ${hudSelectClass}`}
+            className={`min-h-8 max-w-[165px] sm:max-w-[210px] rounded-[2px] px-2 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#09090B] ${hudSelectClass}`}
           >
             {Object.entries(LOCALITIES).map(([key, loc]) => (
               <option key={key} value={key}>
@@ -767,7 +767,7 @@ export default function FloodMap({
 
       {pickLocationMode ? (
         <div
-          className="fixed top-32 lg:top-28 left-1/2 z-20 inline-flex max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#0A365C] bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white shadow-md"
+          className="absolute top-16 left-1/2 z-20 inline-flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-1.5 rounded-[4px] border-2 border-[#09090B] bg-[#FACC15] px-3.5 py-1.5 font-mono text-xs font-bold uppercase text-[#09090B] shadow-[4px_4px_0px_#09090B]"
           role="status"
         >
           <Crosshair size={14} aria-hidden="true" className="shrink-0" />
@@ -777,7 +777,7 @@ export default function FloodMap({
 
       {loading ? (
         <div
-          className={`fixed bottom-14 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3 py-1 text-xs font-semibold shadow-md lg:bottom-4 ${hudSurfaceClass}`}
+          className={`absolute bottom-14 left-1/2 z-20 -translate-x-1/2 rounded-[4px] px-3 py-1 font-mono text-xs font-semibold uppercase ${hudSurfaceClass}`}
           role="status"
           aria-live="polite"
         >
@@ -786,14 +786,14 @@ export default function FloodMap({
       ) : null}
 
       <div
-        className={`fixed bottom-3 left-3 z-20 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-medium tabular-nums shadow-md lg:left-4 ${hudSurfaceClass}`}
+        className={`absolute bottom-3 left-3 z-20 hidden sm:block rounded-[4px] px-2.5 py-1 font-mono-num text-[11px] font-semibold ${hudSurfaceClass}`}
         data-testid="map-coordinates-readout"
       >
         {viewState.lat.toFixed(4)}° N, {viewState.lng.toFixed(4)}° E · Z {viewState.zoom.toFixed(1)}
       </div>
 
       <div
-        className="pointer-events-none fixed bottom-3 right-3 z-20 flex flex-col items-end gap-1.5 lg:right-4"
+        className="pointer-events-none absolute bottom-3 right-3 z-20 flex flex-col items-end gap-1.5"
         role="group"
         aria-label="Map camera controls"
       >
@@ -801,7 +801,7 @@ export default function FloodMap({
           type="button"
           aria-pressed={is3D}
           onClick={handleToggle3D}
-          className={`pointer-events-auto inline-flex min-h-[44px] min-w-[44px] lg:min-h-9 lg:min-w-9 cursor-pointer items-center justify-center rounded-lg border px-2.5 text-xs font-bold shadow-md transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-2 ${hudBtnClass}`}
+          className={`pointer-events-auto inline-flex min-h-[44px] min-w-[44px] lg:min-h-9 lg:min-w-9 cursor-pointer items-center justify-center rounded-[4px] px-2.5 font-mono text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#09090B] focus-visible:ring-offset-2 ${hudBtnClass}`}
         >
           {is3D ? "3D" : "2D"}
         </button>
@@ -810,23 +810,23 @@ export default function FloodMap({
           type="button"
           aria-label="Recenter map"
           onClick={handleRecenter}
-          className={`pointer-events-auto inline-flex min-h-[44px] min-w-[44px] lg:min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-md transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-offset-2 ${hudBtnClass}`}
+          className={`pointer-events-auto inline-flex min-h-[44px] min-w-[44px] lg:min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-[4px] px-2.5 font-mono text-xs font-semibold uppercase transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#09090B] focus-visible:ring-offset-2 ${hudBtnClass}`}
         >
           <Compass size={15} aria-hidden="true" />
           <span className="hidden sm:inline">Recenter</span>
         </button>
 
         <div
-          className={`pointer-events-auto flex flex-col overflow-hidden rounded-lg border shadow-md ${hudSurfaceClass}`}
+          className={`pointer-events-auto flex flex-col overflow-hidden rounded-[4px] ${hudSurfaceClass}`}
         >
           <button
             type="button"
             aria-label="Zoom in"
             onClick={handleZoomIn}
-            className={`inline-flex h-[44px] w-[44px] lg:h-9 lg:w-9 cursor-pointer items-center justify-center border-b transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-inset ${
+            className={`inline-flex h-[44px] w-[44px] lg:h-9 lg:w-9 cursor-pointer items-center justify-center border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#09090B] focus-visible:ring-inset ${
               isDarkHud
-                ? "border-slate-700 hover:bg-slate-800"
-                : "border-slate-300 hover:bg-slate-100"
+                ? "border-[#FACC15] hover:bg-[#18181B]"
+                : "border-[#09090B] hover:bg-[#FACC15]"
             }`}
           >
             <Plus size={15} aria-hidden="true" />
@@ -835,8 +835,8 @@ export default function FloodMap({
             type="button"
             aria-label="Zoom out"
             onClick={handleZoomOut}
-            className={`inline-flex h-[44px] w-[44px] lg:h-9 lg:w-9 cursor-pointer items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#0F4C81] focus-visible:ring-inset ${
-              isDarkHud ? "hover:bg-slate-800" : "hover:bg-slate-100"
+            className={`inline-flex h-[44px] w-[44px] lg:h-9 lg:w-9 cursor-pointer items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[#09090B] focus-visible:ring-inset ${
+              isDarkHud ? "hover:bg-[#18181B]" : "hover:bg-[#FACC15]"
             }`}
           >
             <Minus size={15} aria-hidden="true" />
